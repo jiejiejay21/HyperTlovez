@@ -2,11 +2,15 @@
 
 > 让返回，回到状态栏。
 
-HyperTlovez 是一个面向 HyperOS 的 LSPosed 模块，作用域仅为系统界面（`com.android.systemui`）。当前版本：**1.4.3**。
+HyperTlovez 是一个面向 HyperOS 的 LSPosed 模块，作用域仅为系统界面（`com.android.systemui`）。当前版本：**1.5.8**。
 
 作者：**杰Jay**（主开发者）、**小八**（共同作者）
 
 酷安主页：https://www.coolapk.com/u/42379352
+
+GitHub 仓库：https://github.com/jiejiejay21/HyperTlovez
+
+下载（夸克网盘）：https://pan.quark.cn/s/10da3372c9a4
 
 ## 功能
 
@@ -22,6 +26,10 @@ HyperTlovez 是一个面向 HyperOS 的 LSPosed 模块，作用域仅为系统�
 - **主题系统**：深浅色模式（跟随系统 / 浅色 / 深色）、主题样式（默认 / HyperOS 3 / HyperOS 4 / ColorOS 17）、液态玻璃底栏开关。
 - **真液态玻璃底栏**：自有 AGSL shader 实现边缘折射、色散与边缘高光；选中药丸为透镜层，滑动拉伸形变、可拖动、松手弹簧回弹。
 - **重启系统界面**：首页工具卡一键 root 重启 SystemUI（只重启系统界面，不重启手机），二次确认。
+- **图标左置**：勿扰、静音、定位等隐私图标移到时钟右侧，跟随时钟位移与反色；启用范围（关闭 / 主屏状态栏 / 主屏和锁屏）、逐图标开关、边距 -8–24dp。机制适配自 HyperTweak（TakeKazeX/HyperTweak，GPL-3.0），感谢原作者。开启前请先关掉 HyperTweak / 米客的同类左移。
+- **锁屏隐藏隐私图标**：独立开关默认开启，锁屏与息屏时隐私图标左右都不显示。图标左移在锁屏上不太好解决，建议搭配此开关使用。
+- **隐藏桌面图标**：桌面不留图标，可从 LSPosed 模块列表或拨号暗号打开设置。
+- **赞助入口**：关于页「请我们喝杯奶茶」，模块免费开源、自愿赞助不解锁任何功能，赞赏码可保存到相册再用微信扫。
 - **关于页**：开发者卡下方有酷安主页与 GitHub 仓库链接，可点按跳转。
 
 ## 安装
@@ -37,4 +45,4 @@ HyperTlovez 是一个面向 HyperOS 的 LSPosed 模块，作用域仅为系统�
 
 ## 许可证
 
-本项目采用 [GNU General Public License v3.0](LICENSE) 开源。分发修改版时须遵守 GPL-3.0，并保留原作者署名与许可证文本。
+本项目采用 [GNU General Public License v3.0](LICENSE) 开源。分发修改版时须遵守 GPL-3.0，并保留原作者署名与许可证文本。图标左置机制适配自 HyperTweak（TakeKazeX/HyperTweak，GPL-3.0），在此致谢并保留出处。

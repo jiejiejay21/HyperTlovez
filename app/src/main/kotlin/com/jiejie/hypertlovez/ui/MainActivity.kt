@@ -3,7 +3,10 @@ package com.jiejie.hypertlovez.ui
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.SharedPreferences
 import android.net.Uri
 import android.content.res.Configuration
@@ -25,6 +28,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -33,6 +38,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.PopupWindow
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -81,6 +87,12 @@ class MainActivity : Activity() {
     private lateinit var privacyHideSwitch: IosSwitch
     private lateinit var privacyStatusBarOnlySwitch: IosSwitch
     private lateinit var privacyStatusBarOnlyRow: LinearLayout
+    private lateinit var privacyLeftMoveBlock: LinearLayout
+    private lateinit var privacyLeftModeValue: TextView
+    private lateinit var privacyLockHideSwitch: IosSwitch
+    private var privacyLeftIconSwitches: List<IosSwitch> = emptyList()
+    private lateinit var privacyLeftMarginSlider: IosSlider
+    private lateinit var privacyLeftMarginValue: TextView
     private lateinit var predictiveSwitch: IosSwitch
     private lateinit var predictiveBlock: LinearLayout
     private lateinit var predictiveSlider: IosSlider
@@ -96,6 +108,7 @@ class MainActivity : Activity() {
     private lateinit var marginRightSubtitle: TextView
     private var marginSegmentViews: List<TextView> = emptyList()
     private lateinit var liquidGlassSwitch: IosSwitch
+    private lateinit var hideLauncherSwitch: IosSwitch
     private lateinit var darkModeValue: TextView
     private lateinit var themeStyleValue: TextView
 
@@ -113,6 +126,11 @@ class MainActivity : Activity() {
     private var curIslandSideCenter = Prefs.DEFAULT_ISLAND_SIDE_CENTER
     private var curHidePrivacy = Prefs.DEFAULT_HIDE_PRIVACY_WITH_ISLAND
     private var curPrivacyStatusBarOnly = Prefs.DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY
+    private var curPrivacyLeftMove = Prefs.DEFAULT_PRIVACY_LEFT_MOVE
+    private var curPrivacyLeftMode = Prefs.LEFT_MODE_OFF
+    private var curPrivacyLeftIcons = Prefs.defaultLeftIcons()
+    private var curPrivacyLeftMargin = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP
+    private var curPrivacyLockHide = Prefs.DEFAULT_PRIVACY_LOCK_HIDE
     private var curPredictive = Prefs.DEFAULT_PREDICTIVE_ANIMATION
     private var curPredictiveStrength = Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP
     // 1.2.3: per island-count state (none/single/multi) margins.
@@ -126,6 +144,7 @@ class MainActivity : Activity() {
     private var curDarkMode = DARK_MODE_SYSTEM
     private var curLiquidGlass = true
     private var curThemeStyle = THEME_DEFAULT
+    private var curHideLauncherIcon = false
     private var statusText = "正在连接 LSPosed 服务…"
     private var statusLevel = LEVEL_CONNECTING
     private var previewDark = true
@@ -154,7 +173,9 @@ class MainActivity : Activity() {
         curLiquidGlass = localPrefs.getBoolean(KEY_UI_LIQUID_GLASS, true)
         curThemeStyle = localPrefs.getInt(KEY_UI_THEME_STYLE, THEME_DEFAULT)
             .coerceIn(THEME_DEFAULT, THEME_COLOROS17)
+        curHideLauncherIcon = isLauncherIconHidden()
         setContentView(buildLayout())
+        registerBackCallback()
         applyValues(
             enabled = localPrefs.getBoolean(Prefs.KEY_ENABLED, Prefs.DEFAULT_ENABLED),
             offset = localPrefs.getInt(Prefs.KEY_OFFSET_Y_DP, Prefs.DEFAULT_OFFSET_Y_DP),
@@ -184,6 +205,15 @@ class MainActivity : Activity() {
                 Prefs.KEY_PRIVACY_HIDE_STATUS_BAR_ONLY,
                 Prefs.DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY,
             ),
+            privacyLeftMode = Prefs.readLeftSettings(localPrefs).first,
+            privacyLeftIcons = Prefs.readLeftSettings(localPrefs).second,
+            privacyLeftMargin = localPrefs.getInt(
+                Prefs.KEY_PRIVACY_LEFT_MARGIN_DP,
+                Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
+            ),
+            privacyLockHide = localPrefs.getBoolean(
+                Prefs.KEY_PRIVACY_LOCK_HIDE, Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
+            ),
             predictive = localPrefs.getBoolean(
                 Prefs.KEY_PREDICTIVE_ANIMATION,
                 Prefs.DEFAULT_PREDICTIVE_ANIMATION,
@@ -211,13 +241,41 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (curTab == 0 && curSubPage >= 0) {
-            showSubPage(-1)
-        } else {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+    /**
+     * 1.4.5 back fix: with targetSdk 37 the predictive-back
+     * gesture (edge swipe) no longer routes through
+     * [onBackPressed], so swiping back from a category sub-page
+     * finished the activity straight to the desktop. Register an
+     * OnBackInvokedCallback (API 33+) that shares the exact same
+     * routing: sub-page -> category home, about tab -> home tab,
+     * only the home tab itself exits. onBackPressed stays as the
+     * pre-33 / button fallback with identical behaviour.
+     */
+    private fun registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+        ) {
+            if (!handleBack()) finish()
         }
+    }
+
+    /** True when back was consumed inside the settings UI. */
+    private fun handleBack(): Boolean = when {
+        curTab == 1 -> {
+            switchTab(0)
+            true
+        }
+        curSubPage >= 0 -> {
+            showSubPage(-1)
+            true
+        }
+        else -> false
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!handleBack()) super.onBackPressed()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -244,6 +302,8 @@ class MainActivity : Activity() {
             curEnabled, curOffset, curSize, curShowFullLabel,
             curHapticEnabled, curHapticStrength, curThreeIslandCenter,
             curIslandSideCenter, curHidePrivacy, curPrivacyStatusBarOnly,
+            curPrivacyLeftMode, curPrivacyLeftIcons, curPrivacyLeftMargin,
+            curPrivacyLockHide,
             curPredictive, curPredictiveStrength,
             curMarginLeft, curMarginRight,
             animatePreview = false,
@@ -362,6 +422,20 @@ class MainActivity : Activity() {
                         ),
                     )
                     .putBoolean(
+                        Prefs.KEY_PRIVACY_LEFT_MOVE,
+                        localPrefs.getBoolean(
+                            Prefs.KEY_PRIVACY_LEFT_MOVE,
+                            Prefs.DEFAULT_PRIVACY_LEFT_MOVE,
+                        ),
+                    )
+                    .putInt(
+                        Prefs.KEY_PRIVACY_LEFT_MARGIN_DP,
+                        localPrefs.getInt(
+                            Prefs.KEY_PRIVACY_LEFT_MARGIN_DP,
+                            Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
+                        ),
+                    )
+                    .putBoolean(
                         Prefs.KEY_PREDICTIVE_ANIMATION,
                         localPrefs.getBoolean(
                             Prefs.KEY_PREDICTIVE_ANIMATION,
@@ -418,6 +492,16 @@ class MainActivity : Activity() {
                         Prefs.KEY_PRIVACY_HIDE_STATUS_BAR_ONLY,
                         Prefs.DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY,
                     ),
+                    privacyLeftMode = Prefs.readLeftSettings(prefs).first,
+                    privacyLeftIcons = Prefs.readLeftSettings(prefs).second,
+                    privacyLeftMargin = prefs.getInt(
+                        Prefs.KEY_PRIVACY_LEFT_MARGIN_DP,
+                        Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
+                    ),
+                    privacyLockHide = prefs.getBoolean(
+                        Prefs.KEY_PRIVACY_LOCK_HIDE,
+                        Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
+                    ),
                     predictive = prefs.getBoolean(
                         Prefs.KEY_PREDICTIVE_ANIMATION,
                         Prefs.DEFAULT_PREDICTIVE_ANIMATION,
@@ -460,6 +544,10 @@ class MainActivity : Activity() {
         islandSideCenter: Boolean,
         hidePrivacy: Boolean = Prefs.DEFAULT_HIDE_PRIVACY_WITH_ISLAND,
         privacyStatusBarOnly: Boolean = Prefs.DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY,
+        privacyLeftMode: Int = Prefs.LEFT_MODE_OFF,
+        privacyLeftIcons: BooleanArray = Prefs.defaultLeftIcons(),
+        privacyLeftMargin: Int = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
+        privacyLockHide: Boolean = Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
         predictive: Boolean = Prefs.DEFAULT_PREDICTIVE_ANIMATION,
         predictiveStrength: Int = Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP,
         marginLeft: IntArray = Prefs.DEFAULT_MARGIN_LEFT_DP,
@@ -479,6 +567,20 @@ class MainActivity : Activity() {
         curIslandSideCenter = islandSideCenter
         curHidePrivacy = hidePrivacy
         curPrivacyStatusBarOnly = privacyStatusBarOnly
+        curPrivacyLeftMode = privacyLeftMode.coerceIn(
+            Prefs.LEFT_MODE_OFF, Prefs.LEFT_MODE_HOME_LOCK,
+        )
+        curPrivacyLeftMove = curPrivacyLeftMode != Prefs.LEFT_MODE_OFF
+        curPrivacyLeftIcons = BooleanArray(Prefs.LEFT_ICON_OPTIONS.size) { i ->
+            privacyLeftIcons.getOrElse(i) {
+                Prefs.LEFT_ICON_OPTIONS[i].defaultOn
+            }
+        }
+        curPrivacyLeftMargin = privacyLeftMargin.coerceIn(
+            Prefs.MIN_PRIVACY_LEFT_MARGIN_DP,
+            Prefs.MAX_PRIVACY_LEFT_MARGIN_DP,
+        )
+        curPrivacyLockHide = privacyLockHide
         curPredictive = predictive
         curPredictiveStrength = predictiveStrength.coerceIn(
             Prefs.MIN_PREDICTIVE_STRENGTH_DP, Prefs.MAX_PREDICTIVE_STRENGTH_DP,
@@ -509,6 +611,24 @@ class MainActivity : Activity() {
         )
         privacyStatusBarOnlyRow.alpha = if (curHidePrivacy) 1f else 0.35f
         privacyStatusBarOnlySwitch.isEnabled = curHidePrivacy
+        refreshPrivacyLeftModeValue()
+        privacyLockHideSwitch.setChecked(
+            curPrivacyLockHide, animate = hasAppliedOnce,
+        )
+        privacyLeftIconSwitches.forEachIndexed { i, sw ->
+            sw.setChecked(curPrivacyLeftIcons[i], animate = hasAppliedOnce)
+            // Per-icon selection also drives lock-hide, so it
+            // stays editable with left-move scope off.
+            sw.isEnabled = curPrivacyLeftMove || curPrivacyLockHide
+        }
+        privacyLeftMarginSlider.setValue(curPrivacyLeftMargin)
+        privacyLeftMarginValue.text = privacyLeftMarginText(curPrivacyLeftMargin)
+        privacyLeftMoveBlock.alpha = 1f
+        privacyLeftMarginSlider.isEnabled = curPrivacyLeftMove
+        preview.setPrivacyLeftMove(
+            curPrivacyLeftMove, curPrivacyLeftMargin,
+            animate = animatePreview && hasAppliedOnce,
+        )
         predictiveSwitch.setChecked(curPredictive, animate = hasAppliedOnce)
         predictiveSlider.setValue(curPredictiveStrength)
         predictiveValue.text = predictiveText(curPredictiveStrength)
@@ -553,6 +673,10 @@ class MainActivity : Activity() {
         islandSideCenter: Boolean,
         hidePrivacy: Boolean,
         privacyStatusBarOnly: Boolean,
+        privacyLeftMode: Int,
+        privacyLeftIcons: BooleanArray,
+        privacyLeftMargin: Int,
+        privacyLockHide: Boolean,
         predictive: Boolean,
         predictiveStrength: Int,
         marginLeft: IntArray,
@@ -571,6 +695,18 @@ class MainActivity : Activity() {
             .putBoolean(
                 Prefs.KEY_PRIVACY_HIDE_STATUS_BAR_ONLY, privacyStatusBarOnly,
             )
+            .putBoolean(
+                Prefs.KEY_PRIVACY_LEFT_MOVE,
+                privacyLeftMode != Prefs.LEFT_MODE_OFF,
+            )
+            .putInt(Prefs.KEY_PRIVACY_LEFT_MODE, privacyLeftMode)
+            .also { editor ->
+                Prefs.LEFT_ICON_OPTIONS.forEachIndexed { i, option ->
+                    editor.putBoolean(option.key, privacyLeftIcons[i])
+                }
+            }
+            .putInt(Prefs.KEY_PRIVACY_LEFT_MARGIN_DP, privacyLeftMargin)
+            .putBoolean(Prefs.KEY_PRIVACY_LOCK_HIDE, privacyLockHide)
             .putBoolean(Prefs.KEY_PREDICTIVE_ANIMATION, predictive)
             .putInt(Prefs.KEY_PREDICTIVE_STRENGTH_DP, predictiveStrength)
             .also { editor ->
@@ -598,6 +734,18 @@ class MainActivity : Activity() {
             ?.putBoolean(
                 Prefs.KEY_PRIVACY_HIDE_STATUS_BAR_ONLY, privacyStatusBarOnly,
             )
+            ?.putBoolean(
+                Prefs.KEY_PRIVACY_LEFT_MOVE,
+                privacyLeftMode != Prefs.LEFT_MODE_OFF,
+            )
+            ?.putInt(Prefs.KEY_PRIVACY_LEFT_MODE, privacyLeftMode)
+            ?.also { editor ->
+                Prefs.LEFT_ICON_OPTIONS.forEachIndexed { i, option ->
+                    editor.putBoolean(option.key, privacyLeftIcons[i])
+                }
+            }
+            ?.putInt(Prefs.KEY_PRIVACY_LEFT_MARGIN_DP, privacyLeftMargin)
+            ?.putBoolean(Prefs.KEY_PRIVACY_LOCK_HIDE, privacyLockHide)
             ?.putBoolean(Prefs.KEY_PREDICTIVE_ANIMATION, predictive)
             ?.putInt(Prefs.KEY_PREDICTIVE_STRENGTH_DP, predictiveStrength)
             ?.also { editor ->
@@ -617,6 +765,8 @@ class MainActivity : Activity() {
             curHapticEnabled, curHapticStrength,
             curThreeIslandCenter, curIslandSideCenter,
             curHidePrivacy, curPrivacyStatusBarOnly,
+            curPrivacyLeftMode, curPrivacyLeftIcons, curPrivacyLeftMargin,
+            curPrivacyLockHide,
             curPredictive, curPredictiveStrength,
             curMarginLeft, curMarginRight,
         )
@@ -626,6 +776,13 @@ class MainActivity : Activity() {
         offset > 0 -> "+$offset dp"
         else -> "$offset dp"
     }
+
+    private fun privacyLeftMarginText(margin: Int): String =
+        if (margin == Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP) {
+            "$margin dp · 默认"
+        } else {
+            "$margin dp"
+        }
 
     private fun predictiveText(strength: Int): String =
         if (strength == Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP) {
@@ -828,7 +985,7 @@ class MainActivity : Activity() {
             palette, "边距布局", "无岛 / 单岛 / 双岛+ 三套左右边距，独立保存、自动切换",
         )
         val privacyRoot = subPageRoot(
-            palette, "隐私图标", "有岛时隐藏左移的静音、勿扰等隐私图标",
+            palette, "隐私图标", "图标左置：启用范围、逐图标选择、边距，有岛时自动隐藏",
         )
         val appearanceRoot = subPageRoot(
             palette, "外观 / 主题", "深浅色模式、液态玻璃底栏与主题样式，只影响本设置页外观",
@@ -1151,8 +1308,187 @@ class MainActivity : Activity() {
         }
         privacyRow.addView(privacyTexts)
         privacyRow.addView(privacyHideSwitch)
+        // Privacy icon left-move (1.4.5, user feedback): our own
+        // implementation; icons sit right of the clock and follow
+        // its displacement exactly. Default off -- other modules'
+        // left-move must be disabled first.
+        val leftMoveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val leftMoveTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        leftMoveTexts.addView(label("图标左置", 17f, palette.text, weight = 600))
+        leftMoveTexts.addView(
+            label(
+                "将选中的图标移到时钟右侧，并跟随时钟挤压、边距与" +
+                    "预测动画一起位移，不再错位；有岛时配合下方隐藏" +
+                    "自动淡出。开启前请先关掉 HyperTweak、米客等其他" +
+                    "模块的同类图标左移，避免两个模块抢同一批图标。" +
+                    "找不到图标容器时不移动、不影响其他功能",
+                13f, palette.secondary,
+            ).apply { setPadding(0, dp(3), dp(12), 0) },
+        )
+        leftMoveRow.addView(leftMoveTexts)
+        privacyLeftMoveBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        privacyLeftMarginValue = label(
+            privacyLeftMarginText(Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP),
+            15f, palette.accent, weight = 600,
+        )
+        privacyLeftMarginSlider = IosSlider(
+            this, palette,
+            min = Prefs.MIN_PRIVACY_LEFT_MARGIN_DP,
+            max = Prefs.MAX_PRIVACY_LEFT_MARGIN_DP,
+            defaultValue = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
+        )
+        // 1.5.0 enable scope as a dropdown row (reference layout):
+        // title + subtitle left, current value + chevron right,
+        // floating check menu -- same component as theme choices.
+        privacyLeftModeValue = label(
+            privacyLeftModeName(curPrivacyLeftMode), 15f, palette.secondary,
+        )
+        privacyLeftMoveBlock.addView(
+            choiceRow(
+                palette, "启用范围", privacyLeftModeValue,
+                subtitle = "将选中的图标移到时钟右侧",
+            ) { anchor ->
+                showChoiceMenu(
+                    palette, anchor,
+                    listOf("关闭", "主屏状态栏", "主屏和锁屏"),
+                    curPrivacyLeftMode,
+                ) { chosen ->
+                    if (chosen != curPrivacyLeftMode) {
+                        curPrivacyLeftMode = chosen
+                        curPrivacyLeftMove = chosen != Prefs.LEFT_MODE_OFF
+                        refreshPrivacyLeftModeValue()
+                        privacyLeftMarginSlider.isEnabled = curPrivacyLeftMove
+                        privacyLeftIconSwitches.forEach {
+                            it.isEnabled =
+                                curPrivacyLeftMove || curPrivacyLockHide
+                        }
+                        preview.setPrivacyLeftMove(
+                            curPrivacyLeftMove, curPrivacyLeftMargin,
+                            animate = true,
+                        )
+                        if (!applyingRemote) saveCurrent()
+                    }
+                }
+            },
+        )
+        privacyLeftMoveBlock.addView(
+            label(
+                "移走的图标会从右侧隐藏，显示在时钟右边的容器里，" +
+                    "跟随时钟挤压、边距与预测动画一起位移；" +
+                    "选「主屏状态栏」时锁屏不左移，" +
+                    "选「主屏和锁屏」时两边都左移" +
+                    "（锁屏隐藏开启时锁屏一律不显示）",
+                13f, palette.secondary,
+            ).apply { setPadding(dp(16), dp(2), dp(16), dp(4)) },
+        )
+        // 1.5.1 lockscreen hide (default on, independent of the
+        // left-move scope): selected icons never show on the
+        // lockscreen -- no left clones, right originals hidden.
+        val lockHideRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        val lockHideTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+            )
+        }
+        lockHideTexts.addView(
+            label("锁屏隐藏隐私图标", 17f, palette.text, weight = 600),
+        )
+        lockHideTexts.addView(
+            label(
+                "开启后锁屏不显示下方选中的隐私图标：左侧不克隆、" +
+                    "右侧原图标也隐藏，与启用范围无关（范围关闭也生效）。" +
+                    "关闭后锁屏按启用范围显示：选「主屏和锁屏」时锁屏左移，" +
+                    "其余档位锁屏显示右侧原图标",
+                13f, palette.secondary,
+            ).apply { setPadding(0, dp(3), dp(12), 0) },
+        )
+        privacyLockHideSwitch = IosSwitch(this, palette).apply {
+            contentDescription = "锁屏隐藏隐私图标开关"
+            onCheckedChange = { checked ->
+                curPrivacyLockHide = checked
+                privacyLeftIconSwitches.forEach {
+                    it.isEnabled = curPrivacyLeftMove || checked
+                }
+                if (!applyingRemote) saveCurrent()
+            }
+        }
+        lockHideRow.addView(lockHideTexts)
+        lockHideRow.addView(privacyLockHideSwitch)
+        privacyLeftMoveBlock.addView(divider(palette))
+        privacyLeftMoveBlock.addView(lockHideRow)
+        privacyLeftMoveBlock.addView(divider(palette))
+        privacyLeftMoveBlock.addView(
+            sliderRow(
+                palette,
+                title = "隐私图标边距",
+                subtitle = "调节左移的静音、勿扰等图标与时钟的间距（-8–24dp），0 为原生间距，实时生效，预览同步",
+                valueView = privacyLeftMarginValue,
+                slider = privacyLeftMarginSlider,
+                minLabel = "${Prefs.MIN_PRIVACY_LEFT_MARGIN_DP} dp",
+                maxLabel = "${Prefs.MAX_PRIVACY_LEFT_MARGIN_DP} dp",
+            ),
+        )
+        // Per-icon toggles (defaults: zen/volume/location on).
+        privacyLeftMoveBlock.addView(
+            label(
+                "选择要左置的图标，关掉的图标留在右侧、系统隐藏照常生效",
+                12.5f, palette.secondary,
+            ).apply { setPadding(dp(16), dp(6), dp(16), dp(2)) },
+        )
+        privacyLeftIconSwitches = Prefs.LEFT_ICON_OPTIONS.mapIndexed { i, option ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+            }
+            row.addView(
+                label(
+                    option.label.take(1), 13f, palette.accent, weight = 600,
+                ).apply {
+                    gravity = Gravity.CENTER
+                    background = roundedDrawable(palette.switchOff, dp(14))
+                    layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+                        .apply { marginEnd = dp(12) }
+                },
+            )
+            row.addView(
+                label(option.label, 16f, palette.text).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+                    )
+                },
+            )
+            val sw = IosSwitch(this, palette).apply {
+                contentDescription = "图标左置：${option.label}"
+                onCheckedChange = { checked ->
+                    curPrivacyLeftIcons[i] = checked
+                    if (!applyingRemote) saveCurrent()
+                }
+            }
+            row.addView(sw)
+            privacyLeftMoveBlock.addView(divider(palette))
+            privacyLeftMoveBlock.addView(row)
+            sw
+        }
         val privacyCard = card(palette)
         privacyRoot.addView(privacyCard)
+        privacyCard.addView(leftMoveRow)
+        privacyCard.addView(privacyLeftMoveBlock)
+        privacyCard.addView(divider(palette))
         privacyCard.addView(privacyRow)
         privacyCard.addView(divider(palette))
         privacyStatusBarOnlyRow = LinearLayout(this).apply {
@@ -1499,6 +1835,39 @@ class MainActivity : Activity() {
         restartRow.addView(restartTexts)
         restartRow.addView(label("›", 22f, palette.secondary))
         toolCard.addView(restartRow)
+        toolCard.addView(divider(palette))
+        // Hide desktop icon (1.4.5): disables the launcher alias
+        // only; settings stay reachable from the LSPosed module
+        // list and the dialer secret code, so hiding can never
+        // lock the user out. Default off (icon shown).
+        val hideIconRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val hideIconTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        hideIconTexts.addView(label("隐藏桌面图标", 15.5f, palette.text, weight = 600))
+        hideIconTexts.addView(
+            label(
+                "隐藏后桌面不再显示 HyperTlovez 图标；仍可从 LSPosed " +
+                    "模块列表打开本设置，也可在拨号盘输入 *#*#HYPERTLOVEZ#*#* " +
+                    "打开（部分拨号盘可能不支持暗号，此时用 LSPosed 入口）。" +
+                    "默认不隐藏",
+                13.5f, palette.secondary,
+            ).apply {
+                setPadding(0, dp(3), dp(12), 0)
+                setLineSpacing(0f, 1.25f)
+            },
+        )
+        hideLauncherSwitch = IosSwitch(this, palette).apply {
+            contentDescription = "隐藏桌面图标开关"
+        }
+        hideIconRow.addView(hideIconTexts)
+        hideIconRow.addView(hideLauncherSwitch)
+        toolCard.addView(hideIconRow)
 
         // Footer
         root.addView(
@@ -1670,6 +2039,18 @@ class MainActivity : Activity() {
             ?.start()
     }
 
+    private fun privacyLeftModeName(mode: Int): String = when (mode) {
+        Prefs.LEFT_MODE_HOME -> "主屏状态栏"
+        Prefs.LEFT_MODE_HOME_LOCK -> "主屏和锁屏"
+        else -> "关闭"
+    }
+
+    private fun refreshPrivacyLeftModeValue() {
+        if (::privacyLeftModeValue.isInitialized) {
+            privacyLeftModeValue.text = privacyLeftModeName(curPrivacyLeftMode)
+        }
+    }
+
     /** Live one-line state under each category entry. */
     private fun refreshCategorySummaries() {
         if (categorySummaries.size != 5) return
@@ -1695,11 +2076,22 @@ class MainActivity : Activity() {
         categorySummaries[4].text =
             "${darkModeName(curDarkMode)} · ${themeStyleName(curThemeStyle)} · " +
                 if (curLiquidGlass) "液态玻璃开" else "液态玻璃关"
-        categorySummaries[3].text = when {
-            !curHidePrivacy -> "已关闭"
+        val privacyParts = mutableListOf<String>()
+        privacyParts += when (curPrivacyLeftMode) {
+            Prefs.LEFT_MODE_HOME -> "左移 · 主屏"
+            Prefs.LEFT_MODE_HOME_LOCK -> "左移 · 主屏+锁屏"
+            else -> "左移关"
+        }
+        if (curPrivacyLeftMove) {
+            val onCount = curPrivacyLeftIcons.count { it }
+            privacyParts += "$onCount 个图标 · 边距 ${curPrivacyLeftMargin}dp"
+        }
+        privacyParts += when {
+            !curHidePrivacy -> "有岛隐藏关"
             curPrivacyStatusBarOnly -> "有岛隐藏 · 仅状态栏"
             else -> "有岛隐藏 · 状态栏+控制中心"
         }
+        categorySummaries[3].text = privacyParts.joinToString(" · ")
     }
 
     // ------------------------------------------------------------------
@@ -1802,6 +2194,47 @@ class MainActivity : Activity() {
             ),
         )
 
+        // Sponsor entry (1.5.8): voluntary tip jar. The module stays
+        // free and GPL-3.0 open source for everyone; sponsoring is
+        // never required and unlocks nothing.
+        root.addView(sectionLabel("赞助支持", palette))
+        val sponsorCard = card(palette)
+        root.addView(sponsorCard)
+        sponsorCard.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(13), dp(14), dp(13))
+                isClickable = true
+                contentDescription = "打开赞助支持"
+                setOnClickListener { showSponsorDialog(palette) }
+                addView(
+                    label("♥", 18f, Color.WHITE, weight = 700).apply {
+                        gravity = Gravity.CENTER
+                        background = roundedDrawable(Color.rgb(0xFF, 0x69, 0x87), dp(11))
+                        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                            marginEnd = dp(12)
+                        }
+                    },
+                )
+                val texts = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+                    )
+                }
+                texts.addView(label("请我们喝杯奶茶", 16.5f, palette.text, weight = 700))
+                texts.addView(
+                    label(
+                        "模块免费开源，喜欢的话可以自愿赞助一下",
+                        13.5f, palette.secondary,
+                    ).apply { setPadding(0, dp(2), dp(10), 0) },
+                )
+                addView(texts)
+                addView(label("›", 22f, palette.secondary, weight = 600))
+            },
+        )
+
         // System info (read live, graceful fallback)
         root.addView(sectionLabel("当前系统信息", palette))
         val sysCard = card(palette)
@@ -1844,6 +2277,15 @@ class MainActivity : Activity() {
         featureCard.addView(
             featureRow(
                 palette,
+                title = "隐私图标左移",
+                subtitle = "勿扰/闹钟/静音等图标移到时钟右侧并跟随时钟位移，边距可调",
+                badge = "已上线",
+            ),
+        )
+        featureCard.addView(divider(palette))
+        featureCard.addView(
+            featureRow(
+                palette,
                 title = "有岛时隐藏隐私图标",
                 subtitle = "有岛时淡出左移的静音/勿扰等图标，没岛自动显示，可只隐藏状态栏",
                 badge = "已上线",
@@ -1855,6 +2297,15 @@ class MainActivity : Activity() {
                 palette,
                 title = "预测动画",
                 subtitle = "滑动超级岛时时钟与信号/电量同向轻弹、松手回弹，强度可调",
+                badge = "已上线",
+            ),
+        )
+        featureCard.addView(divider(palette))
+        featureCard.addView(
+            featureRow(
+                palette,
+                title = "隐藏桌面图标",
+                subtitle = "隐藏桌面图标，仍可从 LSPosed 列表或拨号盘暗号 *#*#HYPERTLOVEZ#*#* 打开",
                 badge = "已上线",
             ),
         )
@@ -1888,13 +2339,20 @@ class MainActivity : Activity() {
                     "屏幕边缘与岛的中间，单岛也生效；边距按无岛/单岛/双岛+ " +
                     "三套独立保存、自动切换，没岛时两侧停在无岛边距位置。" +
                     "与上面两个功能共存。\n\n" +
+                    "「隐私图标左移」：把勿扰、闹钟、静音等系统图标移到" +
+                    "时钟右侧，跟随时钟挤压、边距与预测动画一起位移、" +
+                    "不錯位，边距 -8–24dp 可调；默认关闭，开启前请关掉" +
+                    "其他模块的同类左移。\n\n" +
                     "「有岛时隐藏隐私图标」：单岛、双岛/三岛时淡出时钟旁" +
                     "左移的静音、勿扰等隐私图标，避免与时钟重叠，没岛时" +
                     "自动显示；可选择只隐藏状态栏、控制中心顶部依然显示。\n\n" +
                     "「预测动画」：滑动超级岛时，时钟与信号/电量朝滑动方向" +
                     "轻轻弹一下、松手弹簧回弹，三岛宽度不变时也生效；" +
                     "独立开关、强度可调，只观察滑动不改手势。\n\n" +
-                    "后续功能会持续添加，敬请期待。",
+                    "后续功能会持续添加，敬请期待。\n\n" +
+                    "致谢：「隐私图标左移」的克隆机制适配自开源项目 " +
+                    "HyperTweak（TakeKazeX/HyperTweak，GPL-3.0）；" +
+                    "本模块同样以 GPL-3.0 开源。",
                 14.5f, palette.text,
             ).apply {
                 setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -2023,6 +2481,89 @@ class MainActivity : Activity() {
         row.addView(texts)
         row.addView(label("↗", 18f, palette.accent, weight = 700))
         return row
+    }
+
+    /**
+     * Sponsor dialog (1.5.8). Shows the WeChat appreciation code
+     * from res/drawable-nodpi/sponsor_qr.jpg in full (FIT_CENTER,
+     * never cropped); long-press or the button saves it to the
+     * gallery for scanning. Voluntary only: the module is free and
+     * GPL-3.0 open source, sponsoring unlocks nothing.
+     */
+    private fun showSponsorDialog(palette: Palette) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(8), dp(24), dp(4))
+        }
+        content.addView(
+            label(
+                "HyperTlovez 是杰Jay 和小八一起做的免费开源模块，" +
+                    "所有功能对所有人一视同仁。\n\n" +
+                    "如果它让你的状态栏顺眼了一点，欢迎自愿请我们" +
+                    "喝杯奶茶；不赞助也完全没关系，提建议、点个 Star " +
+                    "同样是支持。谢谢你用它 ♥",
+                14.5f, palette.text,
+            ).apply { setLineSpacing(0f, 1.45f) },
+        )
+        content.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.sponsor_qr)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "微信赞赏码，长按保存到相册"
+                background = roundedDrawable(Color.WHITE, dp(16))
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                isLongClickable = true
+                setOnLongClickListener {
+                    saveSponsorQr()
+                    true
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(272), dp(272)).apply {
+                    topMargin = dp(16)
+                }
+            },
+        )
+        content.addView(
+            label(
+                "微信赞赏码 · 长按图片保存到相册，再用微信扫一扫",
+                12.5f, palette.secondary,
+            ).apply { setPadding(0, dp(12), 0, 0) },
+        )
+        AlertDialog.Builder(this)
+            .setTitle("赞助支持")
+            .setView(content)
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("保存收款码") { _, _ -> saveSponsorQr() }
+            .show()
+    }
+
+    /** Save the sponsor QR into Pictures/HyperTlovez via MediaStore
+     *  (no storage permission needed on minSdk 34). */
+    private fun saveSponsorQr() {
+        val saved = runCatching {
+            val bitmap = BitmapFactory.decodeResource(resources, R.drawable.sponsor_qr)
+                ?: return@runCatching false
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "HyperTlovez-赞助码.png")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/HyperTlovez",
+                )
+            }
+            val uri = contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values,
+            ) ?: return@runCatching false
+            contentResolver.openOutputStream(uri)?.use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            } ?: return@runCatching false
+            true
+        }.getOrDefault(false)
+        Toast.makeText(
+            this,
+            if (saved) "已保存到相册 Pictures/HyperTlovez" else "保存失败，请截图保存",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun badgeView(
@@ -2164,6 +2705,33 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun launcherAliasComponent(): ComponentName =
+        ComponentName(packageName, "$packageName.ui.LauncherAlias")
+
+    private fun isLauncherIconHidden(): Boolean = runCatching {
+        packageManager.getComponentEnabledSetting(launcherAliasComponent()) ==
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    }.getOrDefault(false)
+
+    /**
+     * Toggle only the launcher alias component. DONT_KILL_APP
+     * keeps this settings process alive so the user can toggle
+     * straight back; MainActivity itself is never disabled, so
+     * LSPosed MODULE_SETTINGS and the secret code always open it.
+     */
+    private fun setLauncherIconHidden(hidden: Boolean): Boolean = runCatching {
+        packageManager.setComponentEnabledSetting(
+            launcherAliasComponent(),
+            if (hidden) {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            },
+            PackageManager.DONT_KILL_APP,
+        )
+        isLauncherIconHidden() == hidden
+    }.getOrDefault(false)
+
     private fun wireControls() {
         enabledSwitch.onCheckedChange = { checked ->
             curEnabled = checked
@@ -2226,6 +2794,12 @@ class MainActivity : Activity() {
             curPrivacyStatusBarOnly = checked
             if (!applyingRemote) saveCurrent()
         }
+        privacyLeftMarginSlider.onValueChange = { value, fromUser ->
+            curPrivacyLeftMargin = value
+            privacyLeftMarginValue.text = privacyLeftMarginText(value)
+            preview.setPrivacyLeftMove(curPrivacyLeftMove, value, animate = false)
+            if (fromUser && !applyingRemote) saveCurrent()
+        }
         predictiveSwitch.onCheckedChange = { checked ->
             curPredictive = checked
             predictiveBlock.animate()
@@ -2261,6 +2835,26 @@ class MainActivity : Activity() {
             if (fromUser && curHapticEnabled) Haptics.tap(this, value)
             if (fromUser && !applyingRemote) saveCurrent()
         }
+        hideLauncherSwitch.setChecked(curHideLauncherIcon, animate = false)
+        hideLauncherSwitch.onCheckedChange = { checked ->
+            if (setLauncherIconHidden(checked)) {
+                curHideLauncherIcon = checked
+                Toast.makeText(
+                    this,
+                    if (checked) {
+                        "桌面图标已隐藏，可从 LSPosed 模块列表或拨号盘暗号打开"
+                    } else {
+                        "桌面图标已恢复显示"
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                // Fail-open: revert the switch, icon state untouched.
+                hideLauncherSwitch.setChecked(curHideLauncherIcon, animate = true)
+                Toast.makeText(this, "隐藏图标失败，图标保持原样", Toast.LENGTH_SHORT)
+                    .show()
+            }
+        }
         liquidGlassSwitch.setChecked(curLiquidGlass, animate = false)
         liquidGlassSwitch.onCheckedChange = { checked ->
             curLiquidGlass = checked
@@ -2278,6 +2872,7 @@ class MainActivity : Activity() {
         palette: Palette,
         title: String,
         valueView: TextView,
+        subtitle: String? = null,
         onClick: (View) -> Unit,
     ): LinearLayout {
         val row = LinearLayout(this).apply {
@@ -2289,13 +2884,20 @@ class MainActivity : Activity() {
             contentDescription = "$title，点按选择"
             setOnClickListener { onClick(this) }
         }
-        row.addView(
-            label(title, 17f, palette.text, weight = 600).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
-                )
-            },
-        )
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+            )
+        }
+        titles.addView(label(title, 17f, palette.text, weight = 600))
+        if (subtitle != null) {
+            titles.addView(
+                label(subtitle, 13f, palette.secondary)
+                    .apply { setPadding(0, dp(3), dp(12), 0) },
+            )
+        }
+        row.addView(titles)
         row.addView(valueView)
         row.addView(
             label("⌃⌄", 13f, palette.secondary).apply {
@@ -2896,6 +3498,11 @@ internal class PreviewView(
     private var islandShowAnimator: ValueAnimator? = null
     private var hidePrivacyFrac = 1f // 1 = privacy icons fade with island
     private var hidePrivacyAnimator: ValueAnimator? = null
+    // 1.4.5 left-move preview: mute icon lerps from the right
+    // cluster to beside the clock; margin shifts its gap.
+    private var leftMoveFrac = 0f
+    private var leftMoveMarginDp = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP
+    private var leftMoveAnimator: ValueAnimator? = null
     // Predictive bounce demo (1.3.3): signed dp offset applied to
     // clock + right icons together, springs back to exactly 0.
     private var predictiveEnabled = true
@@ -2985,6 +3592,26 @@ internal class PreviewView(
             }
         } else {
             hidePrivacyFrac = target
+            invalidate()
+        }
+    }
+
+    fun setPrivacyLeftMove(enabled: Boolean, marginDp: Int, animate: Boolean) {
+        leftMoveMarginDp = marginDp
+        val target = if (enabled) 1f else 0f
+        leftMoveAnimator?.cancel()
+        if (animate) {
+            leftMoveAnimator = ValueAnimator.ofFloat(leftMoveFrac, target).apply {
+                duration = 340
+                interpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
+                addUpdateListener {
+                    leftMoveFrac = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        } else {
+            leftMoveFrac = target
             invalidate()
         }
     }
@@ -3161,11 +3788,17 @@ internal class PreviewView(
         clockX = clockX.coerceAtMost(clockMaxX) + dpF(predictiveOffsetDp)
         canvas.drawText(clockText, clockX, baselineFor(clockCenterY, paint), paint)
 
-        // Left-moved mute icon beside the clock: fades out while an
-        // island shows when the privacy-hide switch is on (1.2.7).
-        val muteAlpha = (255 * (1f - hidePrivacyFrac * islandShowFrac)).roundToInt()
+        // Mute icon: native right cluster, or left-moved beside
+        // the clock (1.4.5, gap follows the margin slider); while
+        // left-moved it fades out with an island when the
+        // privacy-hide switch is on (1.2.7).
+        val muteAlpha = (255 * (1f -
+            hidePrivacyFrac * islandShowFrac * leftMoveFrac)).roundToInt()
         if (muteAlpha > 0) {
-            val muteCx = clockX + clockTextW + dpF(13f)
+            val muteRightCx = w - dpF(104f) + dpF(predictiveOffsetDp)
+            val muteLeftCx = clockX + clockTextW + dpF(13f) +
+                dpF(leftMoveMarginDp.toFloat())
+            val muteCx = muteRightCx + (muteLeftCx - muteRightCx) * leftMoveFrac
             val muteCy = clockCenterY
             paint.color = fg
             paint.alpha = muteAlpha

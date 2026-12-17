@@ -1,7 +1,10 @@
 package com.jiejie.hypertlovez.hook
 
 import android.animation.ValueAnimator
+import android.app.KeyguardManager
+import android.content.Context
 import android.graphics.Matrix
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Region
@@ -18,16 +21,21 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.AnimationUtils
+import android.view.animation.DecelerateInterpolator
+import android.widget.TextView
+import android.widget.ImageView
 import android.view.inspector.WindowInspector
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
+import java.lang.reflect.Constructor
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.WeakHashMap
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -161,7 +169,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val pills: List<Pill>,
         val group: Rect?,
         val expanded: Boolean,
-        val signature: String,
+        val signature: Int,
     )
     private data class Targets(
         val root: Float,
@@ -174,6 +182,12 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val getBackgroundView: Method?,
         val getCurrentIslandData: Method?,
     )
+
+    private data class ActualRectMethods(
+        val left: Method?, val top: Method?,
+        val width: Method?, val height: Method?,
+    )
+    private val actualRectMethodsCache = HashMap<Class<*>, ActualRectMethods>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -192,6 +206,16 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private var clockBaseline = 0f
     private var clockBaselineInit = false
     private var appliedRightOffset = 0f
+    // 1.5.6: external-baseline tracking for the right cluster
+    // (drift detection only -- the write stays relative, see
+    // applyRightOffset; 1.5.4's absolute baseline is NOT back).
+    private var rightBaseline = 0f
+    private var rightBaselineInit = false
+    // 1.5.6: pill-count transitions invalidate the right-content
+    // bounds cache (island hide/show swaps signal/5G visibility,
+    // so bounds measured in the other state clamp wrong).
+    private var lastPillCountForBounds = -1
+    private var lastExpandedForBounds: Boolean? = null
     // 1.3.3 predictive animation bookkeeping. appliedClock/Right
     // remain the TOTAL components written to the views (base +
     // predictive) so native-geometry recovery by subtraction stays
@@ -229,12 +253,71 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     @Volatile
     private var capturedRootRef: WeakReference<FrameLayout>? = null
 
-    private var framePosted = false
+    @Volatile private var framePosted = false
     private var lastFrameNs = 0L
+    // 1.5.0 extreme smoothness: geometry (island tree scan +
+    // reflective pill reads + target computation + privacy
+    // reconcile) is decoupled from the animation frame path.
+    // Frames between geometry refreshes only integrate springs
+    // and write translationX/alpha -- zero scan, zero reflection,
+    // zero allocation, zero requestLayout/updateViewLayout churn
+    // beyond the throttled window commit in applyRootOffset.
+    @Volatile private var geometryDirty = true
+    private var cachedSnapshot: Snapshot? = null
+    private var cachedTargetRoot = 0f
+    private var cachedTargetClock = 0f
+    private var cachedTargetRight = 0f
+    private var lastGeometryMs = 0L
+    private var loopStartMs = 0L
+    @Volatile private var leftReconcileDirty = true
+    // 1.5.5: last keyguard-relevant settings tuple; slider ticks
+    // (margins/predictive/size) must not re-run keyguard sweeps.
+    private var lastKgSettingsMode = -1
+    private var lastKgSettingsLockHide: Boolean? = null
+    private var lastKgSettingsIcons: BooleanArray? = null
+    // 1.5.5: return-entry progress changed since last target
+    // refresh (lightweight path, no snapshot/privacy scans).
+    @Volatile private var returnProgressDirty = false
+    private var lastTargetRefreshMs = 0L
+    private var lastWindowCommitMs = 0L
+    private var kgSweptForMode = -1
+    // Cached island content views (discovery traversal is the
+    // expensive part; pill rect reads on known views are cheap).
+    private var discoveredContents: List<View> = emptyList()
+    private var discoveredForRoot: WeakReference<FrameLayout>? = null
+    private var lastDiscoveryMs = 0L
+    private val tmpEntryLoc = IntArray(2)
+    private val tmpMatrix = Matrix()
+    private val tmpRectF = RectF()
+    private var batteryViewRef: WeakReference<View>? = null
+    private var signalViewRef: WeakReference<View>? = null
+    private val cloneIconSource = IdentityHashMap<View, Any>()
+    @Volatile private var privacyLockActive = false
+    // 1.4.9 smooth motion: critically-damped spring velocities
+    // for the base offsets (velocity continuity across target
+    // reversals, no overshoot, no exponential trailing lag).
+    private var rootVelPxPerSec = 0f
+    private var clockVelPxPerSec = 0f
+    private var rightVelPxPerSec = 0f
+    // 1.5.7: last right target seen by the frame loop, to spot
+    // one-frame target jumps (three islands swiped out at once)
+    // and shed inherited spring velocity before it flings the
+    // right cluster off screen. Cached density for the velocity
+    // cap (read once, frame path stays allocation-free).
+    private var lastTargetRightForVel = Float.NaN
+    private var cachedDensity = 0f
+    // 1.4.9 frame-path caches (zero-alloc hot path).
+    private val tmpLoc = IntArray(2)
+    private val tmpLoc2 = IntArray(2)
+    private var cachedRightBounds: RectF? = null
+    private var cachedRightBoundsMs = 0L
+    private var cachedRightBoundsFor: View? = null
+    private val idNameCache = HashMap<String, Int>()
+    private var lastRootSearchMs = 0L
     private var lastEventMs = 0L
     private var stableFrames = 0
-    private var lastSignature = ""
-    private var lastLoggedSignature = ""
+    private var lastSignature = 0
+    private var lastLoggedSignature = 0
 
     // Diagnostic signals from SystemUI island bundles. They trigger
     // recompute and are logged, but visible-pill detection is primary:
@@ -253,7 +336,111 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private var privacyPresentInit = false
     private var pendingPrivacyPresent: Boolean? = null
     private var pendingPrivacySinceMs = 0L
-    private var privacyContainerRef: WeakReference<View>? = null
+    private var privacyContainerRefs: List<WeakReference<View>> = emptyList()
+    // 1.4.5 privacy icon left-move (own implementation): native
+    // status icon views (zen/alarm/mute/...) are reparented into
+    // our container right after the clock; the container writes
+    // the same translationX component as the clock every frame,
+    // so squeeze / side margins / predictive bounce move clock
+    // and icons together with zero misalignment. Original
+    // parent/index/layout-params are recorded for exact restore.
+    // 1.4.7 clone mechanism (see updatePrivacyLeftMove): slot ->
+    // our StatusBarIconView clone beside the clock. The native
+    // originals stay in the right cluster and are hidden there
+    // through the manager block list, never reparented.
+    private var leftMoveContainerRef: WeakReference<LinearLayout>? = null
+    private val leftClones = HashMap<String, View>()
+    private var iconManagerRef: WeakReference<Any>? = null
+    private var setBlockListMethod: Method? = null
+    // Pristine system block list (user-hidden slots, e.g.
+    // alarm_clock hidden in system settings) as last emitted by
+    // the system, before our migrated slots are appended.
+    @Volatile private var pristineBlockList: List<String>? = null
+    @Volatile private var lastAppliedBlockList: List<String>? = null
+    private var iconViewCtor: Constructor<*>? = null
+    private var iconViewSetMethod: Method? = null
+    private var iconViewMIconField: Field? = null
+    private var iconPayloadVisibleField: Field? = null
+    private var isIconVisibleMethod: Method? = null
+    private var darkDispatcherField: Field? = null
+    // 1.4.9 tint sync: clones whose dark receiver registration
+    // actually landed (retried until it does), clone fade state,
+    // and the last clock colour pushed to the clones.
+    private val darkRegisteredClones =
+        Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+    private val cloneFadeAnimators = WeakHashMap<View, ValueAnimator>()
+    private val cloneFadeTargets = WeakHashMap<View, Boolean>()
+    private var lastCloneTintColor: Int? = null
+    private var lastKgCloneTintColor: Int? = null
+    private var leftMoveLogged = false
+    private var leftMoveMissingLogged = false
+    // 1.4.6: left-move reconcile is throttled (was every frame:
+    // full right-tree traversal + reflective slot reads + child
+    // re-order on the animation path = visible jank), yields to
+    // a populated HyperTweak container instead of fighting its
+    // 1.5s reconcile, and never moves system-hidden icons.
+    private var lastLeftMoveReconcileMs = 0L
+    private var lastIslandLogMs = 0L
+    private var leftMoveYieldLogged = false
+    // 1.4.8 keyguard (lockscreen) left-move state, mode
+    // HOME_LOCK only: second clone container in
+    // keyguard_left_frame, its own manager/pristine list.
+    private var kgContainerRef: WeakReference<LinearLayout>? = null
+    private val kgClones = HashMap<String, View>()
+    // 1.5.2: EVERY keyguard status-bar instance ever captured
+    // (lockscreen + AOD reuse / recreate the view; the old single
+    // kgFrameRef could point at a stale instance while our clone
+    // container lived in another one, so tag sweep missed it --
+    // device: mute beside carrier on lockscreen AND in AOD with
+    // lock-hide on, gone when the module is disabled = own clone).
+    private val kgRootRefs = mutableListOf<WeakReference<ViewGroup>>()
+    // 1.5.2 belt-and-braces: left-side selected-slot icon views
+    // inside a keyguard tree (own clones if a container somehow
+    // escapes removal, HyperTweak clones, native left copies)
+    // alpha-locked to 0 while lock-hide is on. HT views are never
+    // removed, only alpha-hidden, and restored when it turns off.
+    private val kgAlphaLockedViews: MutableSet<View> =
+        Collections.synchronizedSet(
+            Collections.newSetFromMap(IdentityHashMap<View, Boolean>()),
+        )
+    private val kgAlphaSaved = WeakHashMap<View, Float>()
+    private var lastKgSweepMs = 0L
+    // 1.5.3: the MAIN status-bar clone container is the prime
+    // suspect for the stubborn lockscreen mute. It lives in the
+    // phone status-bar tree, NOT in any keyguard tree, so every
+    // keyguard sweep/alpha-lock since 1.4.9 missed it; the main
+    // bar stays drawn under the transparent keyguard bar (and in
+    // AOD) while only the clock itself is hidden by the system,
+    // leaving our sibling container visible beside the carrier.
+    // HyperTweak gates its home container exactly this way
+    // (LeftContainerHooker.shouldRender: home renders only when
+    // !keyguardShowing, else container GONE; GPL-3.0). We mirror
+    // that: main container GONE while keyguard is showing,
+    // restored on unlock. Cached + event-driven, never per frame.
+    private var keyguardManagerRef: WeakReference<KeyguardManager>? = null
+    private var cachedKeyguardShowing = false
+    private var cachedKeyguardShowingMs = 0L
+    private var mainContainerKeyguardHidden = false
+    private var lastLockDumpMs = 0L
+    private var lastLockDumpSig: String? = null
+    private val kgAttachListened: MutableSet<View> =
+        Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+    private var kgManagerRef: WeakReference<Any>? = null
+    private var kgFrameRef: WeakReference<ViewGroup>? = null
+    private var kgClockRef: WeakReference<View>? = null
+    private var kgRightRef: WeakReference<ViewGroup>? = null
+    @Volatile private var kgPristineBlockList: List<String>? = null
+    @Volatile private var kgLastAppliedBlockList: List<String>? = null
+    // 1.5.1 lock-hide reconcile cache: signature of the inputs
+    // (mode/lock-hide/selected mask/pristine identity) last
+    // pushed to the keyguard manager, so the geometry path only
+    // compares ints/refs -- no list building per frame.
+    private var kgBlockSig = Int.MIN_VALUE
+    private var kgBlockPristineRef: List<String>? = null
+    private var lastKgReconcileMs = 0L
+    private var kgLogged = false
+    private var lastPrivacyScanMs = 0L
+    private var lastCcPrivacyMs = 0L
     private var privacyAnimator: ValueAnimator? = null
     private var privacyTargetAlpha = 1f
     private var privacyLoggedContainer = false
@@ -262,8 +449,8 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     // then, so nothing re-asserted the hide and icons flashed back
     // after ~1s. A pre-draw guard corrects the alpha before the
     // frame is drawn (event-driven, no polling).
-    private var privacyGuardView: WeakReference<View>? = null
-    private var privacyGuardListener: ViewTreeObserver.OnPreDrawListener? = null
+    private val privacyGuardListeners =
+        IdentityHashMap<View, ViewTreeObserver.OnPreDrawListener>()
     private var privacyGuardCorrections = 0
     private var privacyGuardWindowStartMs = 0L
     private var privacyGuardDisabled = false
@@ -286,9 +473,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         )
     private val ccRowRefs = mutableListOf<WeakReference<View>>()
     private val ccHiddenAlphas = WeakHashMap<View, Float>()
-    private var slotGetter: Method? = null
-    private var slotGetterResolved = false
-
     private var lastRegionRect: Rect? = null
     private var lastRegionAtMs = 0L
     // 1.3.0 diagnostic: merged native island bounds from the last
@@ -331,6 +515,8 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     // our centering motion); release re-schedules smooth centering.
     @Volatile private var islandTouchActive = false
     @Volatile private var islandTouchDownMs = 0L
+    // 1.5.3: geometry refreshes faster briefly after release.
+    @Volatile private var lastTouchReleaseMs = 0L
 
     private val methodsCache = HashMap<Class<*>, ContentMethods>()
     private val dataKeyMethods = HashMap<Class<*>, Method?>()
@@ -343,8 +529,17 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         }
     }
 
-    private val rootLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-        schedule("root-layout")
+    private val rootLayoutListener = View.OnLayoutChangeListener {
+            _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        // 1.5.0: our own window commits move x only; reacting to
+        // position-only layout fed schedule() -> frame -> window
+        // commit -> layout forever. Size changes are real geometry.
+        if (right - left != oldRight - oldLeft ||
+            bottom - top != oldBottom - oldTop
+        ) {
+            geometryDirty = true
+            schedule("root-layout")
+        }
     }
     // No hierarchy-change listener on the island root: ViewGroup has
     // only a setter, so installing ours could overwrite HyperIsland's.
@@ -378,6 +573,47 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 // Margins are resident, so any settings change re-arms.
                 disabled = false
                 failureCount = 0
+                geometryDirty = true
+                leftReconcileDirty = true
+                // 1.5.5: keyguard heavy work (orphan sweep, block
+                // list, gate) only when scope/lock-hide/icon
+                // selection actually changed. Every slider tick
+                // (margins, privacy margin, predictive, entry
+                // size) previously re-ran full keyguard tree
+                // sweeps in SystemUI -- the margin-page jank and
+                // a reason sliders felt delayed/dead.
+                val kgChanged = Prefs.privacyLeftMode != lastKgSettingsMode ||
+                    Prefs.privacyLockHide != lastKgSettingsLockHide ||
+                    !(lastKgSettingsIcons?.contentEquals(Prefs.privacyLeftIcons)
+                        ?: false)
+                if (kgChanged) {
+                    lastKgSettingsMode = Prefs.privacyLeftMode
+                    lastKgSettingsLockHide = Prefs.privacyLockHide
+                    lastKgSettingsIcons = Prefs.privacyLeftIcons.copyOf()
+                    kgSweptForMode = -1
+                }
+                // 1.5.2: apply lock-hide/scope to keyguard clones
+                // immediately, not via the frame loop -- on the
+                // lockscreen/AOD the loop is settled or dozing and
+                // a scheduled frame may never run there.
+                if (kgChanged) runCatching {
+                    if (!kgClonesActive()) {
+                        if (kgClones.isNotEmpty() ||
+                            kgContainerRef?.get() != null
+                        ) {
+                            teardownKeyguardLeftMove()
+                        }
+                        sweepKeyguardOrphans(force = true)
+                    } else {
+                        restoreKgLockHideAlpha()
+                    }
+                    ensureKeyguardBlockList()
+                    // 1.5.3: main-container keyguard gate + dump.
+                    applyMainContainerKeyguardGate("settings")
+                    dumpLockState("settings")
+                }.onFailure {
+                    Log.w(Prefs.TAG, "keyguard settings apply failed", it)
+                }
                 schedule("settings")
             }
         }
@@ -388,13 +624,25 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             hookControlCentreRows(classLoader)
         }
         installFeature("privacy alpha lock") { hookPrivacyAlphaLock() }
+        installFeature("privacy left move blocklist") {
+            hookIconBlockList(classLoader)
+        }
+        installFeature("privacy left move keyguard") {
+            hookKeyguardLeftMove(classLoader)
+        }
         installFeature("island touch hold") { hookIslandTouchHold(classLoader) }
+        installFeature("clone tint clock colour") { hookClockColour() }
+        installFeature("keyguard visibility gate") {
+            hookKeyguardVisibility()
+        }
         Log.i(
             Prefs.TAG,
             "three island centre installed enabled=${Prefs.threeIslandCenter} " +
                 "sideCenter=${Prefs.islandSideCenter} " +
                 "hidePrivacy=${Prefs.hidePrivacyWithIsland} " +
                 "privacyStatusBarOnly=${Prefs.privacyHideStatusBarOnly} " +
+                "privacyLeftMove=${Prefs.privacyLeftMove} " +
+                "privacyLeftMarginDp=${Prefs.privacyLeftMarginDp} " +
                 "predictive=${Prefs.predictiveAnimation} " +
                 "predictiveStrengthDp=${Prefs.predictiveStrengthDp}",
         )
@@ -403,12 +651,27 @@ class ThreeIslandCenter(private val api: XposedInterface) {
 
     /** Observational callback from status-bar return; never throws. */
     fun onReturnController(controller: ReturnSlotController) {
+        // 1.5.0: progress callbacks fire per entry-animation frame;
+        // same controller = update the float only, no WeakReference
+        // churn, no bar/clock re-capture.
+        if (controllerRef?.get() === controller) {
+            // 1.5.5: progress fires per entry-animation frame;
+            // marking geometryDirty forced a full snapshot +
+            // privacy reconcile EVERY frame, bypassing the 64ms
+            // geometry throttle. Flag the lightweight target
+            // refresh instead (cached snapshot, 32ms cadence).
+            returnProgress = controller.entryProgress
+            returnProgressDirty = true
+            schedule("return-progress")
+            return
+        }
         runCatching {
             controllerRef = WeakReference(controller)
             setBar(controller.statusBar)
             setClock(controller.clockView)
             entryRef = WeakReference(controller.entrySlot)
             returnProgress = controller.entryProgress
+            geometryDirty = true
             schedule("return-progress")
         }.onFailure { Log.w(Prefs.TAG, "three island return callback failed", it) }
     }
@@ -535,6 +798,34 @@ class ThreeIslandCenter(private val api: XposedInterface) {
      * target for clock/right icons; the event itself is never
      * modified, consumed or re-dispatched.
      */
+    /**
+     * 1.4.9: clock colour changes (dark/light inversion) must
+     * reach the clones even when the frame loop has settled --
+     * app switches do not schedule island frames. Observational
+     * only; sync runs after the native write lands.
+     */
+    private fun hookClockColour() {
+        val method = TextView::class.java.getDeclaredMethod(
+            "setTextColor", Int::class.javaPrimitiveType,
+        )
+        hook(method) { chain ->
+            val result = chain.proceed()
+            if (leftClones.isNotEmpty() || kgClones.isNotEmpty()) {
+                val view = chain.thisObject as? View
+                if (view != null &&
+                    (view === clockRef?.get() || view === kgClockRef?.get())
+                ) {
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        runCatching { syncCloneTint() }
+                    } else {
+                        postMain { runCatching { syncCloneTint() } }
+                    }
+                }
+            }
+            result
+        }
+    }
+
     private fun hookIslandTouchHold(classLoader: ClassLoader) {
         // 1.3.4: 1.3.3 hooked only
         // DynamicIslandWindowView.getDeclaredMethod(
@@ -718,13 +1009,9 @@ class ThreeIslandCenter(private val api: XposedInterface) {
      */
     private fun onSwipeSignal(a: Float, b: Float, flag: Boolean) {
         val nowMs = SystemClock.uptimeMillis()
-        if (nowMs - predictiveLogMs >= 120L) {
+        if (DEBUG_DIAG && nowMs - predictiveLogMs >= 120L) {
             predictiveLogMs = nowMs
-            Log.i(
-                Prefs.TAG,
-                "predictive swipe signal a=$a b=$b flag=$flag " +
-                    "touchActive=$islandTouchActive",
-            )
+            Log.i(Prefs.TAG, "predictive swipe signal a=$a b=$b flag=$flag")
         }
         if (islandTouchActive) return
         if (!Prefs.predictiveAnimation || Prefs.predictiveStrengthDp <= 0) return
@@ -780,15 +1067,19 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 predictiveSwipeVelocity = 0f
                 predictiveTargetPx = 0f
                 predictiveSource = sourceClass.substringAfterLast('.')
-                Log.i(
+                // Land the exact window offset before the gesture
+                // so visual/input coords match for the whole swipe.
+                rootRef?.get()?.let { root ->
+                    runCatching {
+                        applyRootOffset(root, appliedRootOffset, force = true)
+                    }
+                }
+                if (DEBUG_DIAG) Log.i(
                     Prefs.TAG,
                     "three island touch hold down x=${event.rawX.toInt()} " +
                         "src=$predictiveSource " +
                         "appliedRoot=${appliedRootOffset.roundToInt()} " +
-                        "windowOffset=$appliedWindowOffsetPx " +
-                        "predictive=${Prefs.predictiveAnimation}/" +
-                        "${Prefs.predictiveStrengthDp}dp " +
-                        "dataSize=$lastDataSize marginState=$marginState",
+                        "windowOffset=$appliedWindowOffsetPx",
                 )
             }
             MotionEvent.ACTION_MOVE -> {
@@ -827,18 +1118,16 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 val drive = (x - predictiveDownX) / (14f * density) +
                     predictiveSwipeVelocity / (700f * density)
                 predictiveTargetPx = maxPx * tanh(drive)
-                val nowMs = SystemClock.uptimeMillis()
-                if (nowMs - predictiveLogMs >= 120L) {
-                    predictiveLogMs = nowMs
-                    Log.i(
-                        Prefs.TAG,
-                        "predictive drive src=$predictiveSource " +
-                            "dx=${(x - predictiveDownX).roundToInt()} " +
-                            "vel=${predictiveSwipeVelocity.roundToInt()} " +
-                            "target=${predictiveTargetPx.roundToInt()} " +
-                            "offset=${predictiveOffsetPx.roundToInt()} " +
-                            "max=${maxPx.roundToInt()}",
-                    )
+                if (DEBUG_DIAG) {
+                    val nowMs = SystemClock.uptimeMillis()
+                    if (nowMs - predictiveLogMs >= 120L) {
+                        predictiveLogMs = nowMs
+                        Log.i(
+                            Prefs.TAG,
+                            "predictive drive dx=${(x - predictiveDownX).roundToInt()} " +
+                                "target=${predictiveTargetPx.roundToInt()}",
+                        )
+                    }
                 }
                 schedule("predictive-move")
             }
@@ -847,6 +1136,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 predictivePointerId = -1
                 if (islandTouchActive) {
                     islandTouchActive = false
+                    lastTouchReleaseMs = SystemClock.uptimeMillis()
+                    // Right content may have changed mid-swipe.
+                    cachedRightBoundsMs = 0L
+                    geometryDirty = true
                     schedule("island-touch-release")
                 }
             }
@@ -875,6 +1168,32 @@ class ThreeIslandCenter(private val api: XposedInterface) {
      * under-damped for the elastic settle the author described;
      * snaps to exactly zero so no residue ever remains.
      */
+    // 1.5.0: reusable spring result (was a Pair allocation x3
+    // per animation frame).
+    private var springX = 0f
+    private var springV = 0f
+
+    /** Critically-damped spring step, sub-stepped, exact settle. */
+    private fun springStep(
+        value: Float, velocity: Float, target: Float, dtMs: Float,
+        stiffness: Float = SMOOTH_STIFFNESS,
+        damping: Float = SMOOTH_DAMPING,
+        maxVelocity: Float = Float.MAX_VALUE,
+    ) {
+        var x = value
+        var v = velocity.coerceIn(-maxVelocity, maxVelocity)
+        val dt = (dtMs / 1000f).coerceIn(0.001f, 0.064f)
+        val steps = max(1, (dt / 0.004f).roundToInt())
+        val h = dt / steps
+        repeat(steps) {
+            val accel = stiffness * (target - x) - damping * v
+            v = (v + accel * h).coerceIn(-maxVelocity, maxVelocity)
+            x += v * h
+        }
+        springX = x
+        springV = v
+    }
+
     private fun stepPredictive(dtMs: Float): Boolean {
         if (!Prefs.predictiveAnimation) predictiveTargetPx = 0f
         val dt = (dtMs / 1000f).coerceIn(0.001f, 0.064f)
@@ -924,7 +1243,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             "setAlpha", Float::class.javaPrimitiveType,
         )
         hook(method) { chain ->
-            if (!privacyLockHide && ccLockedViews.isEmpty()) {
+            // 1.5.0: single volatile read fast path. This hook sits
+            // on View.setAlpha for ALL of SystemUI; the old path
+            // also probed a synchronized set on every alpha write.
+            if (!privacyLockActive) {
                 return@hook chain.proceed()
             }
             if (privacySelfWrite) return@hook chain.proceed()
@@ -932,13 +1254,16 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             val requested = (chain.args.getOrNull(0) as? Float)
                 ?: return@hook chain.proceed()
             val ceiling = when {
-                privacyLockHide && view.tag == LEFT_CONTAINER_TAG ->
+                Prefs.privacyLockHide && view in kgAlphaLockedViews -> 0f
+                privacyLockHide &&
+                    (view.tag == LEFT_CONTAINER_TAG ||
+                        view.tag == OWN_LEFT_CONTAINER_TAG) ->
                     privacyAnimatedAlpha
                 view in ccLockedViews -> 0f
                 else -> return@hook chain.proceed()
             }
             if (requested <= ceiling) return@hook chain.proceed()
-            if (++privacyInterceptCount == 1) {
+            if (DEBUG_DIAG && ++privacyInterceptCount == 1) {
                 Log.i(
                     Prefs.TAG,
                     "privacy hide alpha reset intercepted " +
@@ -947,6 +1272,12 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             }
             chain.proceed(arrayOf<Any?>(ceiling))
         }
+    }
+
+    private fun refreshPrivacyLockActive() {
+        privacyLockActive = privacyLockHide ||
+            ccLockedViews.isNotEmpty() ||
+            kgAlphaLockedViews.isNotEmpty()
     }
 
     /** Our own alpha writes bypass the lock above. */
@@ -974,8 +1305,14 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 lastRegionAtMs = SystemClock.uptimeMillis()
             }
             "action_island_data_changed" -> {
-                lastDataSize = runCatching { bundle.getInt("extra_data_size", -1) }
+                val newDataSize = runCatching { bundle.getInt("extra_data_size", -1) }
                     .getOrDefault(-1).takeIf { it >= 0 }
+                // 1.5.6: island count change swaps right-cluster
+                // content (signal/5G hide/show); bounds measured
+                // in the previous state must not clamp the new
+                // target (battery slid off screen on island return).
+                if (newDataSize != lastDataSize) cachedRightBoundsMs = 0L
+                lastDataSize = newDataSize
                 // 1.3.0: island count collapsed -> stale occupancy
                 // must not keep pushing the clock (author feedback).
                 if ((lastDataSize ?: 0) < 2) lastRegionRect = null
@@ -987,6 +1324,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             }
         }
         if (action in RELEVANT_ACTIONS) {
+            geometryDirty = true
             schedule("bundle:$action")
             // The island window/pills may materialise slightly after
             // the bundle; retry a couple of times (event-driven, not
@@ -1005,7 +1343,14 @@ class ThreeIslandCenter(private val api: XposedInterface) {
 
     private val sideLayoutListener = View.OnLayoutChangeListener {
             _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-        if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
+        // 1.5.0: size changes only. Position-only layout (sibling
+        // shifts from clone container / icon churn) used to
+        // re-arm the frame loop constantly.
+        if (right - left != oldRight - oldLeft ||
+            bottom - top != oldBottom - oldTop
+        ) {
+            cachedRightBoundsMs = 0L
+            geometryDirty = true
             schedule("side-layout")
         }
     }
@@ -1027,6 +1372,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             appliedRightOffset = baseRightOffset + predictiveOffsetPx
         }
         rightRef = WeakReference(right)
+        // 1.5.6: new container instance -> re-sample its baseline
+        // and re-measure bounds, never carry the old view's.
+        rightBaselineInit = false
+        cachedRightBoundsMs = 0L
         listenSideLayout(right)
         if (right is ViewGroup) {
             for (i in 0 until right.childCount) listenSideLayout(right.getChildAt(i))
@@ -1073,6 +1422,13 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private fun findRoot(): FrameLayout? {
         val current = rootRef?.get()
         capturedRootRef?.get()?.takeIf { it.isAttachedToWindow }?.let { return it }
+        current?.takeIf { it.isAttachedToWindow }?.let { return it }
+        // 1.4.9: WindowInspector global scan allocates a window
+        // list; at most 4x/s while no island root is captured
+        // (addView capture is the primary path anyway).
+        val nowMs = SystemClock.uptimeMillis()
+        if (nowMs - lastRootSearchMs < 250L) return null
+        lastRootSearchMs = nowMs
         val candidates = runCatching {
             @Suppress("UNCHECKED_CAST")
             val views = runCatching {
@@ -1115,32 +1471,47 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private fun collectSnapshot(root: FrameLayout): Snapshot {
         val density = root.resources.displayMetrics.density
         val pills = mutableListOf<Pill>()
-        // Bundle expand flag is diagnostic only: if a collapse bundle
-        // were missed it must not gate the feature forever (1.0.10
-        // lesson). Expanded state/height of the content view gates.
         var expanded = false
-        val visited = Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
-        val stack = ArrayDeque<Pair<View, Int>>()
-        stack.add(root to 0)
-        while (stack.isNotEmpty()) {
-            val (view, depth) = stack.removeLast()
-            if (!visited.add(view)) continue
-            if (isContentView(view)) {
-                val pill = readPill(view, density)
-                if (pill != null && !isHiddenState(pill.state)) {
-                    if (pill.rect.height() > EXPANDED_MIN_HEIGHT_DP * density ||
-                        isExpandedState(pill.state)
-                    ) {
-                        expanded = true
-                    } else if (isCompact(pill.rect, density) && alphaChain(view, root) > 0.05f) {
-                        pills.add(pill)
+        // 1.5.0: full island-tree discovery at most 1/s (or on a
+        // new root); between discoveries only the known content
+        // views' pill rects are re-read. The old path traversed
+        // the whole island window + reflective reads every frame.
+        val nowMs = SystemClock.uptimeMillis()
+        if (discoveredForRoot?.get() !== root ||
+            nowMs - lastDiscoveryMs >= DISCOVERY_MS
+        ) {
+            lastDiscoveryMs = nowMs
+            discoveredForRoot = WeakReference(root)
+            val found = mutableListOf<View>()
+            val visited = Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+            val stack = ArrayDeque<View>()
+            val depths = ArrayDeque<Int>()
+            stack.add(root); depths.add(0)
+            while (stack.isNotEmpty()) {
+                val view = stack.removeLast()
+                val depth = depths.removeLast()
+                if (!visited.add(view)) continue
+                if (isContentView(view)) found.add(view)
+                if (view is ViewGroup && depth < MAX_DEPTH) {
+                    for (i in view.childCount - 1 downTo 0) {
+                        stack.add(view.getChildAt(i)); depths.add(depth + 1)
                     }
                 }
             }
-            if (view is ViewGroup && depth < MAX_DEPTH) {
-                for (i in view.childCount - 1 downTo 0) {
-                    stack.add(view.getChildAt(i) to depth + 1)
-                }
+            discoveredContents = found
+        }
+        for (view in discoveredContents) {
+            if (!view.isAttachedToWindow) continue
+            val pill = readPill(view, density) ?: continue
+            if (isHiddenState(pill.state)) continue
+            if (pill.rect.height() > EXPANDED_MIN_HEIGHT_DP * density ||
+                isExpandedState(pill.state)
+            ) {
+                expanded = true
+            } else if (isCompact(pill.rect, density) &&
+                alphaChain(view, root) > 0.05f
+            ) {
+                pills.add(pill)
             }
         }
         // 1.3.1: drop geometric outliers. During swipe/delete the
@@ -1170,16 +1541,16 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             deduped.maxOf { it.rect.right },
             deduped.maxOf { it.rect.bottom },
         )
-        val signature = buildString {
-            append("n=").append(deduped.size)
-            append(" exp=").append(expanded)
-            for (pill in deduped) {
-                append(" [").append(pill.key ?: "?").append('/').append(pill.state)
-                append(' ').append(pill.rect.left / 4).append(',')
-                append(pill.rect.top / 4).append('-')
-                append(pill.rect.right / 4).append(',')
-                append(pill.rect.bottom / 4).append(']')
-            }
+        // 1.4.9: integer signature hash instead of a built string
+        // every frame (stable-frame detection only needs equality).
+        var signature = deduped.size * 31 + if (expanded) 1 else 0
+        for (pill in deduped) {
+            signature = signature * 31 + (pill.key?.hashCode() ?: 0)
+            signature = signature * 31 + pill.state.hashCode()
+            signature = signature * 31 + pill.rect.left / 4
+            signature = signature * 31 + pill.rect.top / 4
+            signature = signature * 31 + pill.rect.right / 4
+            signature = signature * 31 + pill.rect.bottom / 4
         }
         return Snapshot(deduped, group, expanded, signature)
     }
@@ -1270,13 +1641,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val state = runCatching {
             methods.getState?.invoke(content)?.javaClass?.name
         }.getOrNull() ?: "?"
-        val key = runCatching {
-            val data = methods.getCurrentIslandData?.invoke(content) ?: return@runCatching null
-            val getKey = dataKeyMethods.getOrPut(data.javaClass) {
-                runCatching { data.javaClass.getMethod("getKey") }.getOrNull()
-            }
-            getKey?.invoke(data) as? String
-        }.getOrNull()
+        // 1.5.0: island key was only signature fodder; identity
+        // hash serves the same purpose without two reflective
+        // invokes (getCurrentIslandData + getKey) per pill.
+        val key = System.identityHashCode(content).toString()
         val background = runCatching {
             methods.getBackgroundView?.invoke(content) as? View
         }.getOrNull()
@@ -1329,31 +1697,42 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     }
 
     private fun actualRectCandidates(view: View): List<Rect> {
-        val clazz = view.javaClass
-        fun call(name: String): Int? = runCatching {
-            (clazz.getMethod(name).invoke(view) as? Number)?.toInt()
+        // 1.5.0: same two interpretations (right/bottom vs
+        // width/height, raw + matrix-mapped) without allocating
+        // Matrix/RectF/list entries per pill per refresh.
+        val methods = actualRectMethodsCache.getOrPut(view.javaClass) {
+            fun m(name: String) = runCatching {
+                view.javaClass.getMethod(name)
+            }.getOrNull()
+            ActualRectMethods(
+                m("getActualLeft"), m("getActualTop"),
+                m("getActualWidth"), m("getActualHeight"),
+            )
+        }
+        fun call(method: Method?): Int? = runCatching {
+            (method?.invoke(view) as? Number)?.toInt()
         }.getOrNull()
-        val left = call("getActualLeft") ?: return emptyList()
-        val top = call("getActualTop") ?: return emptyList()
-        val width = call("getActualWidth") ?: return emptyList()
-        val height = call("getActualHeight") ?: return emptyList()
-        val localCandidates = listOf(
-            RectF(left.toFloat(), top.toFloat(), (left + width).toFloat(), (top + height).toFloat()),
-            RectF(left.toFloat(), top.toFloat(), width.toFloat(), height.toFloat()),
-        )
-        val matrix = Matrix()
-        runCatching { view.transformMatrixToGlobal(matrix) }
-        val result = mutableListOf<Rect>()
-        for (candidate in localCandidates) {
-            val mapped = RectF(candidate)
-            matrix.mapRect(mapped)
+        val left = call(methods.left) ?: return emptyList()
+        val top = call(methods.top) ?: return emptyList()
+        val width = call(methods.width) ?: return emptyList()
+        val height = call(methods.height) ?: return emptyList()
+        tmpMatrix.reset()
+        runCatching { view.transformMatrixToGlobal(tmpMatrix) }
+        val result = ArrayList<Rect>(4)
+        for (pass in 0..1) {
+            val rLeft = left.toFloat()
+            val rTop = top.toFloat()
+            val rRight = if (pass == 0) (left + width).toFloat() else width.toFloat()
+            val rBottom = if (pass == 0) (top + height).toFloat() else height.toFloat()
+            tmpRectF.set(rLeft, rTop, rRight, rBottom)
+            tmpMatrix.mapRect(tmpRectF)
             result.add(Rect(
-                mapped.left.roundToInt(), mapped.top.roundToInt(),
-                mapped.right.roundToInt(), mapped.bottom.roundToInt(),
+                tmpRectF.left.roundToInt(), tmpRectF.top.roundToInt(),
+                tmpRectF.right.roundToInt(), tmpRectF.bottom.roundToInt(),
             ))
             result.add(Rect(
-                candidate.left.roundToInt(), candidate.top.roundToInt(),
-                candidate.right.roundToInt(), candidate.bottom.roundToInt(),
+                rLeft.roundToInt(), rTop.roundToInt(),
+                rRight.roundToInt(), rBottom.roundToInt(),
             ))
         }
         return result
@@ -1366,11 +1745,24 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     }
 
     private fun schedule(reason: String) {
-        postMain {
+        // 1.5.0: already-posted = return immediately. The old path
+        // allocated a postMain lambda and reset lastEventMs on
+        // EVERY call (layout listeners, touch MOVEs, icon events),
+        // which also defeated the loop time cap.
+        if (framePosted) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             lastEventMs = SystemClock.uptimeMillis()
-            if (!framePosted) {
-                framePosted = true
-                Choreographer.getInstance().postFrameCallback(frameCallback)
+            if (loopStartMs == 0L) loopStartMs = lastEventMs
+            framePosted = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        } else {
+            mainHandler.post {
+                lastEventMs = SystemClock.uptimeMillis()
+                if (loopStartMs == 0L) loopStartMs = lastEventMs
+                if (!framePosted) {
+                    framePosted = true
+                    Choreographer.getInstance().postFrameCallback(frameCallback)
+                }
             }
         }
     }
@@ -1379,106 +1771,265 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         if (disabled) {
             if (SystemClock.uptimeMillis() < disabledUntilMs) {
                 restoreImmediate()
+                loopStartMs = 0L
                 return
             }
             disabled = false
-            Log.i(Prefs.TAG, "three island re-armed after cooldown")
+            if (DEBUG_DIAG) Log.i(Prefs.TAG, "three island re-armed after cooldown")
         }
-        val root = findRoot()
-        val oldRoot = rootRef?.get()
-        if (root != null && oldRoot != null && root !== oldRoot &&
-            appliedRootOffset != 0f
+        val nowMs = SystemClock.uptimeMillis()
+        // 1.5.0: geometry refresh is decoupled from animation
+        // frames. It runs on dirty events (bundle/settings/return/
+        // layout-size/icon) or at most every GEOMETRY_REFRESH_MS
+        // while the loop is running (island width animating);
+        // every other frame below only integrates springs and
+        // writes translationX. Touch hold freezes geometry too:
+        // predictive bounce rides on cached targets.
+        val touchHeld = islandTouchActive &&
+            nowMs - islandTouchDownMs < 10_000L
+        // 1.5.3: while the island root is still travelling (or
+        // just after a swipe release) targets step at 64ms and
+        // the right cluster visibly rebounds in late steps;
+        // refresh geometry at 32ms only during that window.
+        val geometryIntervalMs =
+            if (abs(appliedRootOffset - cachedTargetRoot) > 2f ||
+                nowMs - lastTouchReleaseMs < 350L
+            ) {
+                GEOMETRY_REFRESH_FAST_MS
+            } else {
+                GEOMETRY_REFRESH_MS
+            }
+        val needGeometry = !touchHeld && (geometryDirty ||
+            leftReconcileDirty || cachedSnapshot == null ||
+            nowMs - lastGeometryMs >= geometryIntervalMs)
+        var root = rootRef?.get()
+        if (needGeometry) {
+            geometryDirty = false
+            lastGeometryMs = nowMs
+            root = findRoot()
+            val oldRoot = rootRef?.get()
+            if (root != null && oldRoot != null && root !== oldRoot &&
+                appliedRootOffset != 0f
+            ) {
+                runCatching { applyRootOffset(oldRoot, 0f, force = true) }
+                    .onFailure { Log.w(Prefs.TAG, "three island old root restore failed", it) }
+                appliedRootOffset = 0f
+                lastRegionRect = null
+                lastMergedGroup = null
+                discoveredContents = emptyList()
+                discoveredForRoot = null
+            }
+            if (root != null) {
+                if (rootRef?.get() !== root) rootRef = WeakReference(root)
+                ensureRootListeners(root)
+            }
+            val snapshot = root?.let { collectSnapshot(it) }
+            // 1.5.6: pill-count / expanded transitions re-measure
+            // right bounds in the NEW state before targets are
+            // computed (see lastPillCountForBounds).
+            val pillCount = snapshot?.pills?.size ?: 0
+            if (pillCount != lastPillCountForBounds ||
+                snapshot?.expanded != lastExpandedForBounds
+            ) {
+                lastPillCountForBounds = pillCount
+                lastExpandedForBounds = snapshot?.expanded
+                cachedRightBoundsMs = 0L
+            }
+            cachedSnapshot = snapshot
+            runCatching { updatePrivacyLeftMove() }
+                .onFailure { Log.w(Prefs.TAG, "privacy left move update failed", it) }
+            runCatching { updatePrivacyHide(snapshot) }
+                .onFailure { Log.w(Prefs.TAG, "privacy hide update failed", it) }
+            val targets = computeTargets(root, snapshot)
+            cachedTargetRoot = targets.root
+            cachedTargetClock = targets.clock
+            cachedTargetRight = targets.right
+            lastTargetRefreshMs = nowMs
+            returnProgressDirty = false
+        } else if (returnProgressDirty &&
+            nowMs - lastTargetRefreshMs >= GEOMETRY_REFRESH_FAST_MS
         ) {
-            runCatching { applyRootOffset(oldRoot, 0f) }
-                .onFailure { Log.w(Prefs.TAG, "three island old root restore failed", it) }
-            appliedRootOffset = 0f
-            lastRegionRect = null
-            lastMergedGroup = null
+            // 1.5.5 lightweight target refresh for return-entry
+            // progress: cached snapshot/root only, no island
+            // scan, no privacy reconcile. Entry squeeze/clearance
+            // still tracks the animation at 32ms cadence and the
+            // springs smooth the steps.
+            returnProgressDirty = false
+            lastTargetRefreshMs = nowMs
+            val targets = computeTargets(root, cachedSnapshot)
+            cachedTargetRoot = targets.root
+            cachedTargetClock = targets.clock
+            cachedTargetRight = targets.right
         }
-        if (root != null) {
-            rootRef = WeakReference(root)
-            ensureRootListeners(root)
-        }
-        val snapshot = root?.let { collectSnapshot(it) }
-        runCatching { updatePrivacyHide(snapshot) }
-            .onFailure { Log.w(Prefs.TAG, "privacy hide update failed", it) }
-        val targets = computeTargets(root, snapshot)
-        val targetRoot = targets.root
-        val targetClock = targets.clock
-        val targetRight = targets.right
+        // 1.4.4 target deadband (anti-tremble, kept): refuse to
+        // chase sub-1.25px target wobble.
+        val targetRoot = if (abs(cachedTargetRoot - appliedRootOffset) <=
+            TARGET_DEADBAND_PX
+        ) appliedRootOffset else cachedTargetRoot
+        val targetClock = if (abs(cachedTargetClock - baseClockOffset) <=
+            TARGET_DEADBAND_PX
+        ) baseClockOffset else cachedTargetClock
+        val targetRight = if (abs(cachedTargetRight - baseRightOffset) <=
+            TARGET_DEADBAND_PX
+        ) baseRightOffset else cachedTargetRight
 
         val dtMs = if (lastFrameNs == 0L) 16f
             else ((frameTimeNanos - lastFrameNs) / 1_000_000f).coerceIn(1f, 64f)
         lastFrameNs = frameTimeNanos
-        val alpha = if (AnimationUtils.currentAnimationTimeMillis() >= 0 &&
-            !android.animation.ValueAnimator.areAnimatorsEnabled()
-        ) {
-            1f
+        val instant = !ValueAnimator.areAnimatorsEnabled()
+        var newRoot: Float
+        var newBaseClock: Float
+        var newBaseRight: Float
+        if (instant) {
+            newRoot = targetRoot; newBaseClock = targetClock
+            newBaseRight = targetRight
+            rootVelPxPerSec = 0f; clockVelPxPerSec = 0f
+            rightVelPxPerSec = 0f
         } else {
-            (1f - exp(-dtMs / TIME_CONSTANT_MS)).coerceIn(0.08f, 1f)
+            springStep(appliedRootOffset, rootVelPxPerSec, targetRoot, dtMs)
+            newRoot = springX; rootVelPxPerSec = springV
+            springStep(baseClockOffset, clockVelPxPerSec, targetClock, dtMs)
+            newBaseClock = springX; clockVelPxPerSec = springV
+            // 1.5.7: right rebound was too forceful. The omega=26
+            // spring (1.5.3, to fix battery lag) plus velocity
+            // inherited across a one-frame target jump -- all
+            // three islands swiped out at once -- flung the right
+            // cluster off screen. Now: same critically-damped
+            // omega=20 as the clock (normalised motion stays in
+            // sync, no overshoot), a hard velocity cap, and
+            // inherited velocity shed on large target jumps.
+            // The 1.5.6 screen hard cap below stays as backstop.
+            if (cachedDensity == 0f) {
+                cachedDensity = (barRef?.get() ?: clockRef?.get()
+                    ?: rightRef?.get())?.resources?.displayMetrics
+                    ?.density ?: 0f
+            }
+            val density = if (cachedDensity > 0f) cachedDensity else 2.75f
+            if (!lastTargetRightForVel.isNaN() &&
+                abs(targetRight - lastTargetRightForVel) >
+                RIGHT_JUMP_SHED_DP * density
+            ) {
+                rightVelPxPerSec *= RIGHT_JUMP_VEL_KEEP
+            }
+            lastTargetRightForVel = targetRight
+            springStep(
+                baseRightOffset, rightVelPxPerSec, targetRight, dtMs,
+                RIGHT_STIFFNESS, RIGHT_DAMPING,
+                RIGHT_MAX_VEL_DP_PER_SEC * density,
+            )
+            newBaseRight = springX; rightVelPxPerSec = springV
         }
-        var newRoot = appliedRootOffset + (targetRoot - appliedRootOffset) * alpha
-        // Base layout offsets smooth toward targets exactly as
-        // before; the predictive bounce is a separate spring
-        // component added only to the written totals.
-        var newBaseClock = baseClockOffset + (targetClock - baseClockOffset) * alpha
-        var newBaseRight = baseRightOffset + (targetRight - baseRightOffset) * alpha
-        if (abs(targetRoot - newRoot) < 0.5f) newRoot = targetRoot
-        if (abs(targetClock - newBaseClock) < 0.5f) newBaseClock = targetClock
-        if (abs(targetRight - newBaseRight) < 0.5f) newBaseRight = targetRight
+        if (abs(targetRoot - newRoot) < 0.4f &&
+            abs(rootVelPxPerSec) < 14f) { newRoot = targetRoot; rootVelPxPerSec = 0f }
+        if (abs(targetClock - newBaseClock) < 0.4f &&
+            abs(clockVelPxPerSec) < 14f) { newBaseClock = targetClock; clockVelPxPerSec = 0f }
+        if (abs(targetRight - newBaseRight) < 0.4f &&
+            abs(rightVelPxPerSec) < 14f) { newBaseRight = targetRight; rightVelPxPerSec = 0f }
         baseClockOffset = newBaseClock
         baseRightOffset = newBaseRight
         val predictiveActive = stepPredictive(dtMs)
         val newClock = newBaseClock + predictiveOffsetPx
-        val newRight = newBaseRight + predictiveOffsetPx
+        var newRight = newBaseRight + predictiveOffsetPx
+        // 1.5.6 hard screen cap on the APPLIED right component
+        // (base + predictive): spring velocity inherited across
+        // an island hide/show target reversal can overshoot a
+        // correctly clamped target and slide the battery off
+        // screen for a few frames (device video). The cap uses
+        // the measured content bounds (re-measured on every
+        // pill-count transition above) and also pulls the
+        // spring state back inside, so rebound stays smooth
+        // instead of sticking at the edge.
+        cachedRightBounds?.let { bounds ->
+            val bar = barRef?.get()
+            if (bar != null && bar.width > 0) {
+                bar.getLocationOnScreen(tmpLoc)
+                val density = bar.resources.displayMetrics.density
+                val minMargin = CLOCK_MIN_MARGIN_DP * density
+                val maxRight = tmpLoc[0] + bar.width - minMargin - bounds.right
+                val minRight = tmpLoc[0] + minMargin - bounds.left
+                if (newRight > maxRight) {
+                    newRight = maxRight
+                    if (baseRightOffset > maxRight - predictiveOffsetPx) {
+                        baseRightOffset = maxRight - predictiveOffsetPx
+                    }
+                    if (rightVelPxPerSec > 0f) rightVelPxPerSec = 0f
+                } else if (newRight < minRight && minRight <= maxRight) {
+                    newRight = minRight
+                    if (baseRightOffset < minRight - predictiveOffsetPx) {
+                        baseRightOffset = minRight - predictiveOffsetPx
+                    }
+                    if (rightVelPxPerSec < 0f) rightVelPxPerSec = 0f
+                }
+            }
+        }
 
-        if (root != null) applyRootOffset(root, newRoot) else appliedRootOffset = 0f
-        clockRef?.get()?.let { applyClockOffset(it, newClock) }
-            ?: run { appliedClockOffset = 0f; baseClockOffset = 0f }
-        rightRef?.get()?.let { applyRightOffset(it, newRight) }
-            ?: run { appliedRightOffset = 0f; baseRightOffset = 0f }
+        val rootSettled = newRoot == targetRoot
+        if (root != null) {
+            applyRootOffset(root, newRoot, force = rootSettled)
+        } else {
+            appliedRootOffset = 0f
+        }
+        val clock = clockRef?.get()
+        if (clock != null) {
+            applyClockOffset(clock, newClock)
+        } else {
+            appliedClockOffset = 0f; baseClockOffset = 0f
+        }
+        syncLeftMoveTranslation()
+        syncCloneTint()
+        val right = rightRef?.get()
+        if (right != null) {
+            applyRightOffset(right, newRight)
+        } else {
+            appliedRightOffset = 0f; baseRightOffset = 0f
+        }
 
-        val signature = (snapshot?.signature ?: "no-root") +
-            " targetRoot=${targetRoot.roundToInt()} targetClock=${targetClock.roundToInt()}" +
-            " targetRight=${targetRight.roundToInt()}"
-        if (signature != lastLoggedSignature) {
-            lastLoggedSignature = signature
-            Log.i(
-                Prefs.TAG,
-                "three island $signature root=${root != null} " +
-                    "bar=${barRef?.get() != null} clock=${clockRef?.get() != null} " +
-                    "appliedRoot=${appliedRootOffset.roundToInt()} " +
-                    "appliedClock=${appliedClockOffset.roundToInt()} " +
-                    "appliedRight=${appliedRightOffset.roundToInt()} " +
-                    "returnProgress=$returnProgress region=$lastRegionRect " +
-                    "regionLeft=${lastRegionRect?.left} merged=$lastMergedGroup " +
-                    "mergedLeft=${lastMergedGroup?.left} " +
-                    "mergedRight=${lastMergedGroup?.right} " +
-                    "dataSize=$lastDataSize windowOffset=$appliedWindowOffsetPx " +
-                    "touch=$islandTouchActive " +
-                    "predictive=${predictiveOffsetPx.roundToInt()}/" +
-                    "${predictiveTargetPx.roundToInt()}",
-            )
+        if (DEBUG_DIAG) {
+            var signature = cachedSnapshot?.signature ?: 0x5eed
+            signature = signature * 31 + targetRoot.roundToInt() / 4
+            signature = signature * 31 + targetClock.roundToInt() / 4
+            signature = signature * 31 + targetRight.roundToInt() / 4
+            if (signature != lastLoggedSignature &&
+                nowMs - lastIslandLogMs >= ISLAND_LOG_MIN_MS
+            ) {
+                lastLoggedSignature = signature
+                lastIslandLogMs = nowMs
+                Log.i(
+                    Prefs.TAG,
+                    "three island sig=$signature tRoot=${targetRoot.roundToInt()} " +
+                        "tClock=${targetClock.roundToInt()} " +
+                        "tRight=${targetRight.roundToInt()} " +
+                        "appliedRoot=${appliedRootOffset.roundToInt()} " +
+                        "windowOffset=$appliedWindowOffsetPx " +
+                        "touch=$islandTouchActive " +
+                        "predictive=${predictiveOffsetPx.roundToInt()}/" +
+                        "${predictiveTargetPx.roundToInt()}",
+                )
+            }
         }
         val settled = appliedRootOffset == targetRoot &&
             baseClockOffset == targetClock && baseRightOffset == targetRight &&
             !predictiveActive
-        if (settled && signature == lastSignature) stableFrames++ else stableFrames = 0
-        lastSignature = signature
-        val sinceEvent = SystemClock.uptimeMillis() - lastEventMs
-        if (predictiveActive ||
-            (stableFrames < STABLE_FRAMES && sinceEvent < MAX_LOOP_MS)
-        ) {
+        if (settled) stableFrames++ else stableFrames = 0
+        val loopAgeMs = if (loopStartMs == 0L) 0L else nowMs - loopStartMs
+        val keepRunning = predictiveActive || geometryDirty ||
+            !settled || stableFrames < STABLE_FRAMES
+        if (keepRunning && loopAgeMs < MAX_LOOP_MS) {
             framePosted = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
-        } else if (!settled) {
-            // Long-running island animation: land exactly on target
-            // rather than running frames indefinitely.
-            if (root != null) applyRootOffset(root, targetRoot)
-            baseClockOffset = targetClock
-            baseRightOffset = targetRight
-            clockRef?.get()?.let { applyClockOffset(it, targetClock + predictiveOffsetPx) }
-            rightRef?.get()?.let { applyRightOffset(it, targetRight + predictiveOffsetPx) }
+        } else {
+            if (!settled) {
+                // Safety land exactly on target rather than running
+                // frames indefinitely.
+                if (root != null) applyRootOffset(root, targetRoot, force = true)
+                baseClockOffset = targetClock
+                baseRightOffset = targetRight
+                clock?.let { applyClockOffset(it, targetClock + predictiveOffsetPx) }
+                syncLeftMoveTranslation()
+                right?.let { applyRightOffset(it, targetRight + predictiveOffsetPx) }
+            }
+            loopStartMs = 0L
+            lastFrameNs = 0L
         }
     }
 
@@ -1525,7 +2076,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         } else if (now - pendingMarginSinceMs >= MARGIN_STATE_DEBOUNCE_MS) {
             marginState = rawState
             pendingMarginState = -1
-            Log.i(Prefs.TAG, "three island margin state=$marginState")
+            if (DEBUG_DIAG) Log.i(Prefs.TAG, "three island margin state=$marginState")
         }
         return marginState
     }
@@ -1680,17 +2231,22 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val density = bar.resources.displayMetrics.density
         // Native (unshifted) merged group bounds (see above).
         val group = groupNative
-        val barLoc = IntArray(2).also { bar.getLocationOnScreen(it) }
-        val barLeft = barLoc[0].toFloat()
+        bar.getLocationOnScreen(tmpLoc)
+        val barLeft = tmpLoc[0].toFloat()
         val barRight = barLeft + bar.width
         val barCenter = (barLeft + barRight) / 2f
-        val clockLoc = IntArray(2).also { clock.getLocationOnScreen(it) }
-        val clockLeft0 = clockLoc[0] - appliedClockOffset
+        clock.getLocationOnScreen(tmpLoc2)
+        val clockLoc = tmpLoc2
+        // 1.4.4: native layout positions are whole pixels; round
+        // the recovered native edge so integer screen coords
+        // minus our fractional offset cannot flip it by 1px and
+        // feed the tremble limit cycle (see onFrame deadband).
+        val clockLeft0 = (clockLoc[0] - appliedClockOffset).roundToInt().toFloat()
         val clockRight0 = clockLeft0 + clock.width
         val rtl = bar.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val progress = returnProgress.coerceIn(0f, 1f)
         val entry = entryRef?.get()?.takeIf { progress > 0.01f && it.isAttachedToWindow }
-        val entryLoc = entry?.let { IntArray(2).also { loc -> it.getLocationOnScreen(loc) } }
+        val entryLoc = entry?.let { tmpEntryLoc.also { loc -> it.getLocationOnScreen(loc) } }
         // 1.2.0: clearance uses the visual entry bounds, not the
         // enlarged touch slot, so the bigger hit area cannot push
         // the centred island group.
@@ -1844,6 +2400,22 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                     )
                     shift
                 }
+                // 1.5.6 final hard clamp, both edges, applied
+                // last so no earlier max() (island avoidance)
+                // can push content off screen: when the island
+                // group is too wide for the remaining gap, the
+                // right cluster stays on screen and the island
+                // overlaps it briefly instead of the battery
+                // sliding out. Right edge wins if bounds are
+                // wider than the bar.
+                val minMargin = CLOCK_MIN_MARGIN_DP * density
+                val maxShift = barRight - minMargin - bounds.right
+                val minShift = barLeft + minMargin - bounds.left
+                rightShift = if (minShift <= maxShift) {
+                    rightShift.coerceIn(minShift, maxShift)
+                } else {
+                    min(rightShift, maxShift)
+                }
             }
         }
         return Targets(desiredRoot, clockShift, rightShift)
@@ -1859,6 +2431,20 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private fun rightContentBounds(bar: View): RectF? {
         val container = rightRef?.get() as? ViewGroup ?: return null
         if (!container.isAttachedToWindow) return null
+        // 1.4.9: native bounds are stable between layout/icon
+        // changes; refresh at most every 250ms instead of a full
+        // leaf traversal + location reads every animation frame.
+        val nowMs = SystemClock.uptimeMillis()
+        cachedRightBounds?.let { cached ->
+            // 1.5.3: was 1000ms (comment said 250) -- signal/4G
+            // content width changes during dual-island swipes
+            // left the right target computed for stale bounds,
+            // then jumping when the cache expired: battery
+            // rebound half a beat late, dots overlapping 4G.
+            if (cachedRightBoundsFor === container &&
+                nowMs - cachedRightBoundsMs < 250L
+            ) return cached
+        }
         var left = Float.MAX_VALUE
         var right = -Float.MAX_VALUE
         // 1.2.2: measure visible leaf views, not direct containers.
@@ -1875,23 +2461,45 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             if (view.width > bar.width * 0.6f) return
             if (view is android.widget.ImageView && view.drawable == null) return
             if (view is android.widget.TextView && view.text.isNullOrEmpty()) return
-            val loc = IntArray(2).also { view.getLocationOnScreen(it) }
-            left = min(left, loc[0] - appliedRightOffset)
-            right = max(right, loc[0] + view.width - appliedRightOffset)
+            view.getLocationOnScreen(tmpLoc)
+            left = min(left, tmpLoc[0] - appliedRightOffset)
+            right = max(right, tmpLoc[0] + view.width - appliedRightOffset)
         }
         for (i in 0 until container.childCount) visit(container.getChildAt(i), 0)
         if (left == Float.MAX_VALUE || right <= left) return null
-        return RectF(left, 0f, right, 0f)
+        // 1.4.4: round recovered native bounds to whole pixels
+        // (same anti-tremble feedback break as the clock edge).
+        val bounds = RectF(
+            left.roundToInt().toFloat(), 0f,
+            right.roundToInt().toFloat(), 0f,
+        )
+        cachedRightBounds = bounds
+        cachedRightBoundsMs = nowMs
+        cachedRightBoundsFor = container
+        return bounds
+    }
+
+    private fun cachedLimitView(bar: View, name: String): View? {
+        val ref = if (name == "battery") batteryViewRef else signalViewRef
+        ref?.get()?.let { if (it.isAttachedToWindow) return it }
+        val found = findByIdName(bar, name) ?: return null
+        if (name == "battery") {
+            batteryViewRef = WeakReference(found)
+        } else {
+            signalViewRef = WeakReference(found)
+        }
+        return found
     }
 
     private fun rightIconLimit(bar: View, barCenter: Float): Float? {
+        val baseRight = baselineTargets(marginState).right
         var limit: Float? = null
-        for (name in listOf("battery", "mobile_signal_container")) {
-            val view = findByIdName(bar, name) ?: continue
+        for (name in LIMIT_ICON_NAMES) {
+            val view = cachedLimitView(bar, name) ?: continue
             if (!view.isShown || view.width <= 0) continue
-            val loc = IntArray(2).also { view.getLocationOnScreen(it) }
-            val nativeLeft = loc[0] - appliedRightOffset +
-                baselineTargets(marginState).right
+            view.getLocationOnScreen(tmpLoc)
+            val nativeLeft = (tmpLoc[0] - appliedRightOffset).roundToInt() +
+                baseRight
             if (nativeLeft > barCenter) {
                 limit = limit?.let { min(it, nativeLeft) } ?: nativeLeft
             }
@@ -1900,13 +2508,14 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     }
 
     private fun leftIconLimit(bar: View, barCenter: Float): Float? {
+        val baseRight = baselineTargets(marginState).right
         var limit: Float? = null
-        for (name in listOf("battery", "mobile_signal_container")) {
-            val view = findByIdName(bar, name) ?: continue
+        for (name in LIMIT_ICON_NAMES) {
+            val view = cachedLimitView(bar, name) ?: continue
             if (!view.isShown || view.width <= 0) continue
-            val loc = IntArray(2).also { view.getLocationOnScreen(it) }
-            val right = loc[0] + view.width - appliedRightOffset +
-                baselineTargets(marginState).right
+            view.getLocationOnScreen(tmpLoc)
+            val right = (tmpLoc[0] + view.width - appliedRightOffset)
+                .roundToInt() + baseRight
             if (right < barCenter) {
                 limit = limit?.let { max(it, right) } ?: right
             }
@@ -1915,15 +2524,18 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     }
 
     private fun findByIdName(bar: View, name: String): View? {
-        val id = runCatching {
-            bar.resources.getIdentifier(name, "id", "com.android.systemui")
-        }.getOrDefault(0)
+        // getIdentifier is a resource-table scan; cache per name.
+        val id = idNameCache.getOrPut(name) {
+            runCatching {
+                bar.resources.getIdentifier(name, "id", "com.android.systemui")
+            }.getOrDefault(0)
+        }
         return if (id != 0) bar.findViewById<View>(id) else null
     }
 
     // -------------------------------------------------------------- applying
 
-    private fun applyRootOffset(root: FrameLayout, offset: Float) {
+    private fun applyRootOffset(root: FrameLayout, offset: Float, force: Boolean = false) {
         if (!root.isAttachedToWindow) {
             appliedRootOffset = 0f
             appliedWindowOffsetPx = 0
@@ -1970,9 +2582,19 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 Gravity.LEFT
             desiredWidth = displayWidth
         }
-        if (lp.x != desiredX || lp.gravity != desiredGravity ||
+        // 1.5.0: updateViewLayout is a WindowManager relayout of
+        // the whole island window (IPC + island tree layout) --
+        // committing it for every 1px spring step was a prime
+        // jank source. Commit at >=2px steps or 32ms cadence;
+        // force (settled/restore/touch-down) always lands exact.
+        val commitNowMs = SystemClock.uptimeMillis()
+        val windowDrift = lp.gravity != desiredGravity ||
             lp.width != desiredWidth
-        ) {
+        val commitDue = force || windowDrift ||
+            abs(offsetPx - appliedWindowOffsetPx) >= WINDOW_COMMIT_MIN_PX ||
+            commitNowMs - lastWindowCommitMs >= WINDOW_COMMIT_MIN_MS
+        if (commitDue && (lp.x != desiredX || windowDrift)) {
+            lastWindowCommitMs = commitNowMs
             val oldX = lp.x
             val oldGravity = lp.gravity
             val oldWidth = lp.width
@@ -2014,7 +2636,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             // by applyRootTranslation as desired-applied+offset.
             root.translationX -= appliedRootOffset
         }
-        appliedWindowOffsetPx = offsetPx
+        if (commitDue) appliedWindowOffsetPx = offsetPx
         appliedRootOffset = offset
     }
 
@@ -2061,7 +2683,32 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private fun applyRightOffset(right: View, offset: Float) {
         // Own translationX component only, same ownership rule as
         // the clock: external baselines (other modules' right-side
-        // tweaks) are preserved and restored exactly.
+        // tweaks) are preserved and restored exactly. The write
+        // stays RELATIVE (current - applied + offset): 1.5.4's
+        // absolute-baseline variant broke the right margin and
+        // was rolled back, do not reintroduce it.
+        // 1.5.6 baseline re-sample: if an external writer (system
+        // island hide/show animation, another module) moved the
+        // cluster since our last write, the bounds recovered by
+        // subtracting only our component are stale by that delta
+        // and the clamp lets the battery slide off screen when
+        // the external delta reverts. Detect the drift, adopt
+        // the new baseline for tracking, and force a bounds
+        // re-measure + target recompute next geometry cycle;
+        // the spring then rebounds smoothly to the corrected
+        // target instead of sticking out.
+        if (!rightBaselineInit) {
+            rightBaseline = right.translationX - appliedRightOffset
+            rightBaselineInit = true
+        } else {
+            val expected = rightBaseline + appliedRightOffset
+            if (abs(right.translationX - expected) > 1f) {
+                rightBaseline = right.translationX - appliedRightOffset
+                cachedRightBoundsMs = 0L
+                geometryDirty = true
+                schedule("right-baseline-drift")
+            }
+        }
         val desired = right.translationX - appliedRightOffset + offset
         if (abs(right.translationX - desired) > 0.01f) {
             right.translationX = desired
@@ -2074,7 +2721,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         baseClockOffset = 0f
         baseRightOffset = 0f
         rootRef?.get()?.let { root ->
-            runCatching { applyRootOffset(root, 0f) }
+            runCatching { applyRootOffset(root, 0f, force = true) }
                 .onFailure { Log.w(Prefs.TAG, "three island root restore failed", it) }
         } ?: run { appliedRootOffset = 0f }
         clockRef?.get()?.let { clock ->
@@ -2086,6 +2733,1497 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 .onFailure { Log.w(Prefs.TAG, "three island right restore failed", it) }
         } ?: run { appliedRightOffset = 0f }
         restorePrivacyIcons()
+        runCatching { teardownLeftMove() }
+            .onFailure { Log.w(Prefs.TAG, "privacy left move restore failed", it) }
+    }
+
+
+    // ------------------------------------------- privacy icon left-move
+
+    /**
+     * 1.4.7 privacy-icon left-move, clone mechanism adapted from
+     * HyperTweak (TakeKazeX/HyperTweak, GPL-3.0; this module is
+     * also GPL-3.0, attribution kept here and in README/About):
+     * the native icon views are NOT moved. For each selected
+     * slot a fresh StatusBarIconView clone is rendered in our
+     * container right after the clock (payload mirrored from the
+     * native view, layout params copied, dark-tint receiver
+     * registered), and the right-cluster originals are hidden by
+     * appending the migrated slots to the icon manager's block
+     * list -- the system's own icon_blacklist behaviour.
+     *
+     * Why 1.4.5/1.4.6 failed the hidden alarm: reparenting the
+     * native view out of system_icons bypassed the block-list
+     * hiding (blocked holders are simply not measured there;
+     * the view itself stays VISIBLE with real size), so checking
+     * visibility/alpha/width could never see the hiding.
+     *
+     * System-hidden guarantee (our addition on top of the
+     * adapted mechanism): the pristine system block list is
+     * remembered on every setBlockList emission, and a clone is
+     * shown only when the native icon is logically visible
+     * (isIconVisible) AND its slot is not in the pristine list.
+     * A user-hidden alarm_clock therefore never renders beside
+     * the clock, while our own appended slots only hide the
+     * right-cluster originals.
+     *
+     * The container keeps the 1.4.5 displacement contract: its
+     * translationX is written the clock's exact component every
+     * frame (squeeze/margins/predictive), and the custom
+     * privacy-icon margin slider (-8..24dp) is the container's
+     * marginStart, applied live. Island hide fades the whole
+     * container exactly like before. Reconcile is throttled
+     * (300ms on the frame path) and re-armed by icon-manager
+     * events (onIconAdded/onSetIcon/onRemoveIcon/setBlockList),
+     * never by a polling timer; clone sync is idempotent.
+     * Switch off / yield
+     * to HyperTweak / failure: clones removed and the pristine
+     * block list re-applied, so right-cluster icons return.
+     * Default off; settings copy tells the user to disable
+     * HyperTweak/米客 left-move first, and a populated
+     * HyperTweak container makes us yield instead of fighting.
+     */
+    /** Keyguard clones render only in HOME_LOCK with lock-hide off. */
+    private fun kgClonesActive(): Boolean =
+        Prefs.privacyLeftMode == Prefs.LEFT_MODE_HOME_LOCK &&
+            !Prefs.privacyLockHide
+
+    /**
+     * 1.5.3 keyguard-showing signal, adapted from HyperTweak
+     * LeftContainerHooker.keyguardShowing (GPL-3.0):
+     * KeyguardManager.isKeyguardLocked, plus a shown keyguard
+     * status-bar root as belt-and-braces for insecure (swipe)
+     * locks where isKeyguardLocked may read false. Cached
+     * 500ms: isKeyguardLocked is a binder call and must never
+     * ride the animation frame path; lock/unlock transitions
+     * force-refresh through the visibility/attach hooks.
+     */
+    private fun keyguardShowingNow(forceRefresh: Boolean = false): Boolean {
+        val nowMs = SystemClock.uptimeMillis()
+        if (!forceRefresh && nowMs - cachedKeyguardShowingMs < 500L) {
+            return cachedKeyguardShowing
+        }
+        cachedKeyguardShowingMs = nowMs
+        val locked = runCatching {
+            val manager = keyguardManagerRef?.get() ?: run {
+                val context = barRef?.get()?.context
+                    ?: clockRef?.get()?.context
+                    ?: kgRootRefs.firstNotNullOfOrNull { it.get() }?.context
+                val found = context?.getSystemService(
+                    Context.KEYGUARD_SERVICE,
+                ) as? KeyguardManager
+                if (found != null) {
+                    keyguardManagerRef = WeakReference(found)
+                }
+                found
+            }
+            manager?.isKeyguardLocked == true ||
+                manager?.isDeviceLocked == true
+        }.getOrDefault(false)
+        val kgShown = kgRootRefs.any { ref ->
+            val root = ref.get()
+            root != null && root.visibility == View.VISIBLE &&
+                root.isShown &&
+                root.windowVisibility == View.VISIBLE
+        }
+        cachedKeyguardShowing = locked || kgShown
+        return cachedKeyguardShowing
+    }
+
+    /**
+     * 1.5.3 strong fix: while the keyguard is showing, the MAIN
+     * clone container (phone status-bar tree) is GONE so it can
+     * never show through the transparent keyguard bar or in
+     * AOD; on unlock it is restored exactly. Only our own
+     * container is touched; island-hide alpha is independent.
+     * Event-driven (visibility/attach/settings/icon/reconcile),
+     * never on the animation frame path.
+     */
+    private fun applyMainContainerKeyguardGate(reason: String) {
+        val container = leftMoveContainerRef?.get()
+            ?: findPrivacyContainers()
+                .firstOrNull { it.tag == OWN_LEFT_CONTAINER_TAG }
+            ?: return
+        if (keyguardShowingNow()) {
+            if (container.visibility != View.GONE) {
+                container.visibility = View.GONE
+                mainContainerKeyguardHidden = true
+                Log.i(
+                    Prefs.TAG,
+                    "privacy left move main container GONE " +
+                        "(keyguard showing, $reason)",
+                )
+                dumpLockState("gate-hide-$reason")
+            } else {
+                mainContainerKeyguardHidden = true
+            }
+        } else if (mainContainerKeyguardHidden) {
+            mainContainerKeyguardHidden = false
+            if (Prefs.privacyLeftMove &&
+                container.visibility == View.GONE
+            ) {
+                container.visibility = View.VISIBLE
+                Log.i(
+                    Prefs.TAG,
+                    "privacy left move main container restored " +
+                        "(keyguard gone, $reason)",
+                )
+            }
+            leftReconcileDirty = true
+            dumpLockState("gate-restore-$reason")
+        }
+    }
+
+    /**
+     * 1.5.3 diagnostic: one throttled log line naming where
+     * every clone container/icon actually lives (tree, tag,
+     * class, visibility, alpha, slot, screen position) plus
+     * the keyguard signals, so the next device log separates
+     * main-bar show-through from a keyguard-tree residue.
+     * Event-driven only; identical state within 1s is skipped.
+     */
+    private fun dumpLockState(reason: String) {
+        // 1.5.5: diagnostics default off. In 1.5.3 this ran
+        // ungated on visibility/settings/icon events -- keyguard
+        // tree scans + string building in SystemUI, a direct
+        // smoothness tax (gated in the rolled-back 1.5.4; only
+        // this gate is reapplied, not its shade/right changes).
+        if (!DEBUG_DIAG) return
+        runCatching {
+            val nowMs = SystemClock.uptimeMillis()
+            val main = leftMoveContainerRef?.get()
+            val roots = kgRootRefs.mapNotNull { it.get() }
+            val sig = "$reason|${keyguardShowingNow()}|" +
+                "${main?.visibility}|${main?.alpha}|" +
+                roots.joinToString(",") {
+                    "${it.visibility}/${it.isShown}"
+                }
+            if (sig == lastLockDumpSig &&
+                nowMs - lastLockDumpMs < 1000L
+            ) {
+                return
+            }
+            lastLockDumpSig = sig
+            lastLockDumpMs = nowMs
+            val loc = IntArray(2)
+            fun describe(view: View?): String {
+                if (view == null) return "null"
+                view.getLocationOnScreen(loc)
+                return "${view.javaClass.simpleName}" +
+                    "[tag=${view.tag} vis=${view.visibility} " +
+                    "alpha=${view.alpha} shown=${view.isShown} " +
+                    "attached=${view.isAttachedToWindow} " +
+                    "loc=${loc[0]},${loc[1]} " +
+                    "parent=${(view.parent as? View)?.javaClass?.simpleName}]"
+            }
+            val kgOwn = mutableListOf<View>()
+            val kgLeftIcons = mutableListOf<View>()
+            val selected = Prefs.selectedLeftSlots().toSet()
+            for (root in roots) {
+                collectByTag(root, OWN_LEFT_CONTAINER_TAG, 0, kgOwn)
+                if (selected.isNotEmpty()) {
+                    collectKgLeftIcons(
+                        root, kgRightRef?.get(), selected, 0,
+                        kgLeftIcons,
+                    )
+                }
+            }
+            Log.i(
+                Prefs.TAG,
+                "lock dump reason=$reason " +
+                    "keyguardShowing=${keyguardShowingNow()} " +
+                    "mode=${Prefs.privacyLeftMode} " +
+                    "lockHide=${Prefs.privacyLockHide} " +
+                    "leftMove=${Prefs.privacyLeftMove} " +
+                    "mainContainer=${describe(main)} " +
+                    "mainSlots=${main?.let { privacyContainerSlots(it) }} " +
+                    "clock=${describe(clockRef?.get())} " +
+                    "bar=${describe(barRef?.get())} " +
+                    "kgRoots=${roots.map { describe(it) }} " +
+                    "kgOwnContainers=${kgOwn.map { describe(it) }} " +
+                    "kgLeftIcons=${kgLeftIcons.map {
+                        "${slotOf(it)}:${describe(it)}"
+                    }} " +
+                    "kgFrame=${describe(kgFrameRef?.get())} " +
+                    "kgManager=${kgManagerRef?.get() != null} " +
+                    "kgClones=${kgClones.keys.sorted()}",
+            )
+        }.onFailure { Log.w(Prefs.TAG, "lock dump failed", it) }
+    }
+
+    /**
+     * 1.5.3: lock/unlock transitions toggle the keyguard (and
+     * phone) status-bar visibility; observe exactly those two
+     * classes so the main-container gate reacts immediately,
+     * including AOD entry/exit. Fast path is two class-name
+     * compares; setVisibility is not a per-frame call.
+     */
+    private fun hookKeyguardVisibility() {
+        val method = View::class.java.getDeclaredMethod(
+            "setVisibility", Int::class.javaPrimitiveType,
+        )
+        hook(method) { chain ->
+            val result = chain.proceed()
+            val view = chain.thisObject as? View
+            val name = view?.javaClass?.name
+            if (name == KEYGUARD_VIEW_CLASS ||
+                name == STATUS_BAR_CLASS
+            ) {
+                postMain {
+                    runCatching {
+                        cachedKeyguardShowingMs = 0L
+                        applyMainContainerKeyguardGate("visibility")
+                        if (!kgClonesActive()) {
+                            sweepKeyguardOrphans(force = true)
+                        }
+                        if (!keyguardShowingNow()) {
+                            leftReconcileDirty = true
+                            schedule("kg-unlock")
+                        }
+                        dumpLockState("visibility-$name")
+                    }.onFailure {
+                        Log.w(Prefs.TAG, "keyguard gate failed", it)
+                    }
+                }
+            }
+            result
+        }
+    }
+
+    /**
+     * Desired keyguard block list (1.5.1): lock-hide on blocks
+     * every selected slot (right originals hidden, clones swept
+     * by the caller) in ANY scope incl. OFF; lock-hide off keeps
+     * the pre-1.5.1 rule (HOME_LOCK blocks cloned slots only,
+     * other scopes pristine/native).
+     */
+    private fun desiredKgBlockList(): List<String>? {
+        val pristine = kgPristineBlockList ?: return null
+        return when {
+            Prefs.privacyLockHide -> {
+                val merged = LinkedHashSet(pristine)
+                merged.addAll(Prefs.selectedLeftSlots())
+                merged.toList()
+            }
+            kgClonesActive() -> mergedBlockList(pristine, kgClones, true)
+            else -> pristine
+        }
+    }
+
+    private fun kgBlockSignature(): Int {
+        var sig = Prefs.privacyLeftMode
+        if (Prefs.privacyLockHide) sig = sig or 0x100
+        val icons = Prefs.privacyLeftIcons
+        for (i in icons.indices) if (icons[i]) sig = sig or (1 shl (9 + i))
+        // Cloned-slot set only matters when clones render.
+        if (kgClonesActive()) sig = sig xor (kgClones.keys.hashCode() shl 1)
+        return sig
+    }
+
+    /**
+     * Event-driven keyguard block reconcile: re-applies through
+     * the setBlockList hook only when an input actually changed
+     * (scope / lock-hide / per-icon / pristine emission / clone
+     * set). Steady state is one int + one ref compare.
+     */
+    private fun ensureKeyguardBlockList() {
+        val manager = kgManagerRef?.get() ?: return
+        if (kgPristineBlockList == null) return
+        val sig = kgBlockSignature()
+        if (sig == kgBlockSig &&
+            kgPristineBlockList === kgBlockPristineRef
+        ) {
+            return
+        }
+        kgBlockSig = sig
+        kgBlockPristineRef = kgPristineBlockList
+        val desired = desiredKgBlockList() ?: return
+        if (desired != kgLastAppliedBlockList) {
+            reapplyBlockList(manager, kgPristineBlockList)
+        }
+        if (DEBUG_DIAG) Log.i(
+            Prefs.TAG,
+            "privacy lock hide=${Prefs.privacyLockHide} " +
+                "mode=${Prefs.privacyLeftMode} kgBlocked=$desired",
+        )
+    }
+
+    private fun updatePrivacyLeftMove() {
+        if (!Prefs.privacyLeftMove) {
+            if (leftClones.isNotEmpty() ||
+                leftMoveContainerRef?.get() != null
+            ) {
+                teardownLeftMove()
+            }
+            if (kgClones.isNotEmpty() || kgContainerRef?.get() != null) {
+                teardownKeyguardLeftMove()
+            }
+            // OFF: orphan container (lost ref) must not survive.
+            sweepKeyguardOrphans()
+            // 1.5.1: lock-hide is independent of scope -- OFF
+            // still hides selected slots on the lockscreen.
+            ensureKeyguardBlockList()
+            applyMainContainerKeyguardGate("left-move-off")
+            return
+        }
+        // 1.4.8 scope: HOME_LOCK also renders on the lockscreen
+        // (unless lock-hide suppresses keyguard clones, 1.5.1).
+        if (kgClonesActive()) {
+            runCatching { updateKeyguardLeftMove() }
+                .onFailure {
+                    Log.w(Prefs.TAG, "keyguard left move update failed", it)
+                }
+        } else {
+            // 1.4.9 strict scope gate: HOME mode must never render
+            // on the lockscreen. Teardown alone missed orphan
+            // containers left in keyguard_left_frame when our ref
+            // was lost (device screenshot: mute+location beside
+            // carrier AND still on the right). Sweep by tag.
+            // 1.5.0 strict: sweep on EVERY geometry refresh in
+            // HOME/OFF (direct-children tag check is cheap), not
+            // throttled by the keyguard reconcile timestamp --
+            // device still showed mute beside carrier + on the
+            // right in HOME mode after 1.4.9.
+            if (kgClones.isNotEmpty() || kgContainerRef?.get() != null) {
+                teardownKeyguardLeftMove()
+            }
+            sweepKeyguardOrphans()
+            ensureKeyguardBlockList()
+        }
+        // 1.5.3: main container must never show through the
+        // keyguard/AOD. While locked, hide it and skip main
+        // clone sync entirely (saves power; unlock re-arms).
+        applyMainContainerKeyguardGate("reconcile")
+        if (keyguardShowingNow()) {
+            // Unlock visibility/attach hooks re-arm reconcile;
+            // clear dirty here or geometry would refresh every
+            // frame while locked.
+            leftReconcileDirty = false
+            return
+        }
+        val bar = barRef?.get()
+        val clock = clockRef?.get()
+        val clockParent = clock?.parent as? ViewGroup
+        if (bar == null || clock == null || clockParent == null ||
+            !bar.isAttachedToWindow
+        ) {
+            return
+        }
+        // 1.4.7 perf: inside the reconcile window the frame
+        // path only syncs translation -- no container scans,
+        // no reflective slot reads, no allocations. Animation
+        // components (centering/predictive/return) untouched.
+        val frameNowMs = SystemClock.uptimeMillis()
+        if (leftMoveLogged && !leftReconcileDirty &&
+            frameNowMs - lastLeftMoveReconcileMs < LEFT_MOVE_RECONCILE_MS
+        ) {
+            syncLeftMoveTranslation()
+            return
+        }
+        leftReconcileDirty = false
+        if (rightRef?.get() == null) findRight(bar)?.let { setRight(it) }
+        val right = rightRef?.get() as? ViewGroup
+        // Conflict yield (1.4.6): a populated HyperTweak left
+        // container means its left-move is still on; two modules
+        // cloning/blocking the same slots would fight.
+        val htContainer = findPrivacyContainers()
+            .firstOrNull { it.tag == LEFT_CONTAINER_TAG }
+        if (htContainer is ViewGroup && htContainer.childCount > 0) {
+            if (leftClones.isNotEmpty() ||
+                leftMoveContainerRef?.get() != null
+            ) {
+                teardownLeftMove()
+            }
+            if (!leftMoveYieldLogged) {
+                leftMoveYieldLogged = true
+                Log.i(
+                    Prefs.TAG,
+                    "privacy left move yielding to HyperTweak " +
+                        "container (turn its left-move off to use ours)",
+                )
+            }
+            return
+        }
+        leftMoveYieldLogged = false
+        val container = ensureLeftMoveContainer(clock, clockParent)
+        // Custom privacy-icon margin slider: gap between clock
+        // and container, live (1.4.5 contract kept).
+        val density = bar.resources.displayMetrics.density
+        (container.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+            val margin = (Prefs.privacyLeftMarginDp * density).roundToInt()
+            if (lp.marginStart != margin) {
+                lp.marginStart = margin
+                container.layoutParams = lp
+            }
+        }
+        lastLeftMoveReconcileMs = frameNowMs
+        if (right != null) syncLeftClones(right, container)
+        syncCloneTint()
+        syncLeftMoveTranslation()
+        if (!leftMoveLogged && leftClones.isNotEmpty()) {
+            leftMoveLogged = true
+            Log.i(
+                Prefs.TAG,
+                "privacy left move clones ready " +
+                    "slots=${leftClones.keys.sorted()} " +
+                    "pristineBlocked=$pristineBlockList " +
+                    "marginDp=${Prefs.privacyLeftMarginDp}",
+            )
+        }
+        if (leftClones.isEmpty() && !leftMoveMissingLogged) {
+            leftMoveMissingLogged = true
+            Log.i(
+                Prefs.TAG,
+                "privacy left move: no slot icons/clone path " +
+                    "(fail-open, nothing blocked)",
+            )
+        }
+    }
+
+    /**
+     * Hook IconManager.setBlockList (declared on the base class,
+     * final): remember the pristine system list, capture the
+     * home DarkIconManager, and while left-move is on append
+     * our migrated (successfully cloned) slots so the right
+     * originals hide. Fail-open: any doubt passes the original
+     * list through untouched.
+     */
+    private fun hookIconBlockList(classLoader: ClassLoader) {
+        val base = Class.forName(
+            "com.android.systemui.statusbar.phone.ui.IconManager",
+            false, classLoader,
+        )
+        val method = base.getDeclaredMethod("setBlockList", List::class.java)
+        method.isAccessible = true
+        setBlockListMethod = method
+        hook(method) { chain ->
+            val manager = chain.thisObject
+            val incoming = (chain.args.getOrNull(0) as? List<*>)
+                ?.filterIsInstance<String>()
+            val isKeyguard = manager?.javaClass?.name ==
+                "com.android.systemui.statusbar.phone.MiuiLightDarkIconManager"
+            if (manager == null || incoming == null ||
+                (!isKeyguard && manager.javaClass.name !=
+                    "com.android.systemui.statusbar.phone.ui.DarkIconManager")
+            ) {
+                return@hook chain.proceed()
+            }
+            if (isKeyguard) {
+                kgManagerRef = WeakReference(manager)
+                if (incoming != kgLastAppliedBlockList &&
+                    incoming != kgPristineBlockList
+                ) {
+                    kgPristineBlockList = incoming
+                    if (kgClonesActive() || Prefs.privacyLockHide) {
+                        leftReconcileDirty = true
+                        schedule("privacy-left-kg-blocklist")
+                    }
+                }
+                // 1.5.1: lock-hide blocks selected slots in any
+                // scope; otherwise pre-1.5.1 clone-only merge.
+                val applied = desiredKgBlockList() ?: incoming
+                kgLastAppliedBlockList = applied
+                return@hook if (applied == incoming) {
+                    chain.proceed()
+                } else {
+                    chain.proceed(arrayOf<Any?>(ArrayList(applied)))
+                }
+            }
+            iconManagerRef = WeakReference(manager)
+            // Our own re-applied list coming back through the
+            // hook must not overwrite the pristine system list.
+            if (incoming != lastAppliedBlockList &&
+                incoming != pristineBlockList
+            ) {
+                pristineBlockList = incoming
+                if (Prefs.privacyLeftMove) {
+                    leftReconcileDirty = true
+                    schedule("privacy-left-blocklist")
+                }
+            }
+            val applied = mergedBlockList(
+                pristineBlockList, leftClones, Prefs.privacyLeftMove,
+            )
+            lastAppliedBlockList = applied
+            if (applied == incoming) {
+                chain.proceed()
+            } else {
+                chain.proceed(arrayOf<Any?>(ArrayList(applied)))
+            }
+        }
+        // Event-driven clone re-sync (no polling ticker):
+        // icon add/set/remove on the home manager re-arms one
+        // frame; the 300ms reconcile throttle coalesces bursts.
+        val managerClasses = listOfNotNull(
+            runCatching {
+                Class.forName(
+                    "com.android.systemui.statusbar.phone.ui.DarkIconManager",
+                    false, classLoader,
+                )
+            }.getOrNull(),
+            runCatching {
+                Class.forName(
+                    "com.android.systemui.statusbar.phone.MiuiLightDarkIconManager",
+                    false, classLoader,
+                )
+            }.getOrNull(),
+        )
+        for (managerClass in managerClasses) {
+            for ((name, params) in listOf(
+                "onIconAdded" to 4, "onSetIcon" to 2, "onRemoveIcon" to 1,
+            )) {
+                val m = managerClass.declaredMethods.firstOrNull {
+                    it.name == name && it.parameterTypes.size == params
+                } ?: continue
+                m.isAccessible = true
+                hook(m) { chain ->
+                    val result = chain.proceed()
+                    // 1.4.9: capture the manager here too -- clones
+                    // created before the first setBlockList had no
+                    // manager, so dark-receiver registration
+                    // silently no-oped and tint never inverted.
+                    val mgr = chain.thisObject
+                    if (mgr != null) {
+                        if (mgr.javaClass.name ==
+                            "com.android.systemui.statusbar.phone.MiuiLightDarkIconManager"
+                        ) {
+                            if (kgManagerRef?.get() !== mgr) {
+                                kgManagerRef = WeakReference(mgr)
+                            }
+                        } else if (iconManagerRef?.get() !== mgr) {
+                            iconManagerRef = WeakReference(mgr)
+                        }
+                    }
+                    if (Prefs.privacyLeftMove || Prefs.privacyLockHide) {
+                        leftReconcileDirty = true
+                        schedule("privacy-left-icon-event")
+                        // 1.5.2: a keyguard icon event while locked/
+                        // dozing must not resurrect a left clone;
+                        // sweep now, frames may not run in AOD.
+                        if (Prefs.privacyLockHide &&
+                            mgr.javaClass.name ==
+                            "com.android.systemui.statusbar.phone.MiuiLightDarkIconManager"
+                        ) {
+                            postMain {
+                                runCatching {
+                                    sweepKeyguardOrphans(force = true)
+                                    applyMainContainerKeyguardGate(
+                                        "kg-icon-event",
+                                    )
+                                    dumpLockState("kg-icon-event")
+                                }
+                            }
+                        }
+                    }
+                    result
+                }
+            }
+        }
+    }
+
+    /** Pristine system list plus migrated clone slots. */
+    private fun mergedBlockList(
+        pristineList: List<String>?,
+        clones: Map<String, View>,
+        active: Boolean,
+    ): List<String> {
+        val pristine = pristineList ?: return emptyList()
+        if (!active || clones.isEmpty()) return pristine
+        val merged = LinkedHashSet(pristine)
+        merged.addAll(clones.keys)
+        return merged.toList()
+    }
+
+    /** Re-apply merged list through the hook (main thread). */
+    private fun reapplyBlockList(
+        manager: Any? = iconManagerRef?.get(),
+        pristine: List<String>? = pristineBlockList,
+    ) {
+        if (manager == null) return
+        val method = setBlockListMethod ?: return
+        if (pristine == null) return
+        runCatching { method.invoke(manager, ArrayList(pristine)) }
+            .onFailure {
+                Log.w(Prefs.TAG, "privacy left move blocklist reapply failed", it)
+            }
+    }
+
+    private fun syncLeftClones(
+        right: ViewGroup,
+        container: LinearLayout,
+        clones: HashMap<String, View> = leftClones,
+        pristine: List<String>? = pristineBlockList,
+        manager: Any? = iconManagerRef?.get(),
+        onChanged: () -> Unit = { reapplyBlockList() },
+    ) {
+        // 1.4.8 per-icon toggles: only selected slots are ever
+        // cloned/blocked. An off icon (e.g. alarm_clock) stays
+        // in the right cluster under system hiding -- it can
+        // never reappear beside the clock.
+        val selected = Prefs.selectedLeftSlots()
+        val selectedSet = selected.toSet()
+        val originals = HashMap<String, View>()
+        collectSlotViews(right, 0, originals, selectedSet)
+        // Drop clones deselected or vanished from the right.
+        val stale = clones.keys.filter {
+            it !in originals || it !in selectedSet
+        }
+        for (slot in stale) {
+            clones.remove(slot)?.let { clone ->
+                unregisterDarkReceiver(clone, manager)
+                (clone.parent as? ViewGroup)?.removeView(clone)
+            }
+        }
+        var changed = stale.isNotEmpty()
+        for (slot in selected) {
+            val original = originals[slot] ?: continue
+            var clone = clones[slot]
+            if (clone == null) {
+                clone = createLeftClone(container, slot) ?: continue
+                clones[slot] = clone
+                changed = true
+                lastCloneTintColor = null
+                lastKgCloneTintColor = null
+                if (DEBUG_DIAG) Log.i(Prefs.TAG, "privacy left move cloned slot=$slot")
+            }
+            if (!updateLeftClone(clone, original, slot, pristine)) {
+                // Clone path broken for this slot: drop it so it
+                // is never blocked on the right (fail-open).
+                clones.remove(slot)
+                unregisterDarkReceiver(clone, manager)
+                (clone.parent as? ViewGroup)?.removeView(clone)
+                changed = true
+                continue
+            }
+            // 1.4.9: register AFTER payload (dispatcher callback
+            // is immediate; registering first let set() reset the
+            // tint), and retry every reconcile until it lands.
+            if (clone !in darkRegisteredClones) {
+                registerDarkReceiver(clone, manager)
+            }
+        }
+        // Stable display order = option order.
+        val ordered = selected.mapNotNull { clones[it] }
+        val current = (0 until container.childCount)
+            .map { container.getChildAt(it) }
+            .filter { it in ordered }
+        if (current != ordered) {
+            for (clone in ordered) {
+                (clone.parent as? ViewGroup)?.removeView(clone)
+            }
+            for (clone in ordered) container.addView(clone)
+        }
+        if (changed) onChanged()
+    }
+
+    private fun collectSlotViews(
+        view: View,
+        depth: Int,
+        out: MutableMap<String, View>,
+        selected: Set<String>,
+    ) {
+        if (depth > MAX_DEPTH) return
+        if (view.tag == OWN_LEFT_CONTAINER_TAG ||
+            view.tag == LEFT_CONTAINER_TAG
+        ) return
+        val slot = slotOf(view)
+        if (slot != null && slot in selected) {
+            out.putIfAbsent(slot, view)
+            return
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                collectSlotViews(view.getChildAt(i), depth + 1, out, selected)
+            }
+        }
+    }
+
+    private fun createLeftClone(
+        container: LinearLayout,
+        slot: String,
+    ): View? {
+        val ctor = iconViewCtor ?: run {
+            val clazz = runCatching {
+                Class.forName(
+                    "com.android.systemui.statusbar.StatusBarIconView",
+                    false, container.context.classLoader,
+                )
+            }.getOrNull() ?: return null
+            clazz.declaredConstructors.firstOrNull {
+                it.parameterTypes.size == 4 &&
+                    it.parameterTypes[1] == String::class.java
+            }?.apply { isAccessible = true }
+                ?.also { iconViewCtor = it } ?: return null
+        }
+        val clone = runCatching {
+            ctor.newInstance(container.context, slot, null, false)
+        }.getOrNull() as? View ?: return null
+        (clone as? ImageView)?.apply {
+            setAdjustViewBounds(true)
+            if (slot == "airplane") scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        clone.visibility = View.GONE
+        container.addView(clone)
+        return clone
+    }
+
+    private fun updateLeftClone(
+        clone: View,
+        original: View,
+        slot: String,
+        pristine: List<String>? = pristineBlockList,
+    ): Boolean {
+        // Box matches the native view exactly (params copied).
+        runCatching {
+            val src = original.layoutParams
+            if (src != null) {
+                val cur = clone.layoutParams
+                if (cur == null || cur.width != src.width ||
+                    cur.height != src.height
+                ) {
+                    val copy = when (src) {
+                        is ViewGroup.MarginLayoutParams ->
+                            LinearLayout.LayoutParams(src)
+                        else -> LinearLayout.LayoutParams(src)
+                    }
+                    copy.gravity = Gravity.CENTER_VERTICAL
+                    clone.layoutParams = copy
+                }
+            }
+        }
+        // Payload mirrored from the native icon. 1.5.0: only
+        // re-clone/re-set when the native icon instance actually
+        // changed -- the old path re-set every reconcile (300ms),
+        // reloading drawables and invalidating layout each time.
+        val payloadSet = runCatching {
+            val mIcon = hierarchyField(original.javaClass, "mIcon")
+                ?.also { iconViewMIconField = it }
+                ?: iconViewMIconField ?: return@runCatching false
+            val icon = mIcon.get(original) ?: return@runCatching false
+            if (cloneIconSource[clone] === icon) return@runCatching true
+            val clonedIcon = runCatching {
+                icon.javaClass.getMethod("clone").invoke(icon)
+            }.getOrNull() ?: return@runCatching false
+            val visibleField = iconPayloadVisibleField
+                ?: hierarchyField(clonedIcon.javaClass, "visible")
+                    ?.also { iconPayloadVisibleField = it }
+                ?: return@runCatching false
+            visibleField.setBoolean(clonedIcon, true)
+            val setter = iconViewSetMethod ?: clone.javaClass.methods
+                .firstOrNull {
+                    it.name == "set" && it.parameterTypes.size == 1
+                }?.also { iconViewSetMethod = it }
+                ?: return@runCatching false
+            setter.invoke(clone, clonedIcon)
+            cloneIconSource[clone] = icon
+            lastCloneTintColor = null
+            lastKgCloneTintColor = null
+            true
+        }.getOrDefault(false)
+        if (!payloadSet) return false
+        // Visibility: logically active AND not system-hidden.
+        // The pristine block list is the system's own hiding
+        // (e.g. alarm_clock hidden in settings); our appended
+        // slots must not resurrect it beside the clock.
+        val logicallyVisible = runCatching {
+            val m = isIconVisibleMethod ?: original.javaClass.methods
+                .firstOrNull { it.name == "isIconVisible" }
+                ?.also { isIconVisibleMethod = it }
+            m?.invoke(original) as? Boolean
+        }.getOrNull() ?: false
+        val systemHidden = pristine?.contains(slot) == true
+        val show = logicallyVisible && !systemHidden
+        if (DEBUG_DIAG && cloneFadeTargets[clone] != show) {
+            Log.i(
+                Prefs.TAG,
+                "privacy left move clone slot=$slot show=$show " +
+                    "logical=$logicallyVisible systemHidden=$systemHidden",
+            )
+        }
+        animateCloneVisibility(clone, show)
+        return true
+    }
+
+    private fun hierarchyField(clazz: Class<*>, name: String): Field? {
+        var c: Class<*>? = clazz
+        while (c != null) {
+            runCatching {
+                return c.getDeclaredField(name).apply { isAccessible = true }
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun darkDispatcher(manager: Any?): Any? {
+        if (manager == null) return null
+        val field = darkDispatcherField
+            ?: hierarchyField(manager.javaClass, "mDarkIconDispatcher")
+                ?.also { darkDispatcherField = it }
+            ?: return null
+        return runCatching { field.get(manager) }.getOrNull()
+    }
+
+    private fun registerDarkReceiver(
+        clone: View,
+        manager: Any? = iconManagerRef?.get(),
+    ) {
+        val dispatcher = darkDispatcher(manager) ?: return
+        runCatching {
+            val method = dispatcher.javaClass.methods.firstOrNull {
+                it.name == "addDarkReceiver" &&
+                    it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0].isAssignableFrom(clone.javaClass)
+            } ?: dispatcher.javaClass.methods.firstOrNull {
+                it.name == "addDarkReceiver" &&
+                    it.parameterTypes.size == 1
+            } ?: return
+            method.invoke(dispatcher, clone)
+            darkRegisteredClones.add(clone)
+            // Dispatcher callback may have just tinted; force our
+            // clock-colour sync to re-assert on the next frame.
+            lastCloneTintColor = null
+            lastKgCloneTintColor = null
+        }
+    }
+
+    /**
+     * 1.4.9 clone visibility fade (adapted from HyperTweak
+     * LeftContainerHooker.animateCloneVisibility, GPL-3.0):
+     * imageAlpha fade instead of abrupt GONE/VISIBLE pops when
+     * an icon activates/deactivates beside the clock.
+     */
+    private fun animateCloneVisibility(clone: View, visible: Boolean) {
+        val image = clone as? ImageView ?: run {
+            clone.visibility = if (visible) View.VISIBLE else View.GONE
+            cloneFadeTargets[clone] = visible
+            return
+        }
+        if (cloneFadeTargets[clone] == visible &&
+            cloneFadeAnimators[clone] == null
+        ) {
+            if (!visible) clone.visibility = View.GONE
+            return
+        }
+        val initial = cloneFadeTargets[clone] == null
+        cloneFadeAnimators.remove(clone)?.cancel()
+        cloneFadeTargets[clone] = visible
+        if (initial) image.imageAlpha = 0
+        clone.visibility = View.VISIBLE
+        val target = if (visible) 255 else 0
+        if (!ValueAnimator.areAnimatorsEnabled() || (!visible && initial)) {
+            image.imageAlpha = target
+            clone.visibility = if (visible) View.VISIBLE else View.GONE
+            return
+        }
+        cloneFadeAnimators[clone] = ValueAnimator.ofInt(
+            image.imageAlpha, target,
+        ).apply {
+            duration = PRIVACY_FADE_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { image.imageAlpha = it.animatedValue as Int }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (cloneFadeAnimators[clone] !== animation) return
+                    cloneFadeAnimators.remove(clone)
+                    if (cloneFadeTargets[clone] == false) {
+                        clone.visibility = View.GONE
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    /**
+     * 1.4.9 tint sync: clones must invert WITH the clock.
+     * Dark-receiver registration alone proved unreliable (manager
+     * captured late / payload re-set resetting tint -- device
+     * video 2026-12-17: light background, black clock, white
+     * mute clone invisible). The clock's currentTextColor is the
+     * exact inversion state (same source the return entry
+     * follows); push it to visible clones whenever it changes,
+     * including mid-transition frames. Colour unchanged = one
+     * int compare on the frame path, zero allocation.
+     */
+    private fun syncCloneTint() {
+        if (leftClones.isNotEmpty()) {
+            val color = (clockRef?.get() as? TextView)?.currentTextColor
+            if (color != null && color != lastCloneTintColor) {
+                lastCloneTintColor = color
+                for (clone in leftClones.values) {
+                    (clone as? ImageView)?.setColorFilter(
+                        color, PorterDuff.Mode.SRC_IN,
+                    )
+                }
+            }
+        }
+        if (kgClones.isNotEmpty()) {
+            val color = (kgClockRef?.get() as? TextView)?.currentTextColor
+            if (color != null && color != lastKgCloneTintColor) {
+                lastKgCloneTintColor = color
+                for (clone in kgClones.values) {
+                    (clone as? ImageView)?.setColorFilter(
+                        color, PorterDuff.Mode.SRC_IN,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun unregisterDarkReceiver(
+        clone: View,
+        manager: Any? = iconManagerRef?.get(),
+    ) {
+        darkRegisteredClones.remove(clone)
+        cloneIconSource.remove(clone)
+        cloneFadeAnimators.remove(clone)?.cancel()
+        cloneFadeTargets.remove(clone)
+        val dispatcher = darkDispatcher(manager) ?: return
+        runCatching {
+            dispatcher.javaClass.methods.firstOrNull {
+                it.name == "removeDarkReceiver" &&
+                    it.parameterTypes.size == 1
+            }?.invoke(dispatcher, clone)
+        }
+    }
+
+    private fun ensureLeftMoveContainer(
+        clock: View,
+        clockParent: ViewGroup,
+    ): LinearLayout {
+        leftMoveContainerRef?.get()?.let { existing ->
+            if (existing.parent === clockParent) return existing
+            (existing.parent as? ViewGroup)?.removeView(existing)
+            val index = clockParent.indexOfChild(clock)
+            clockParent.addView(existing, index + 1)
+            return existing
+        }
+        for (i in 0 until clockParent.childCount) {
+            val child = clockParent.getChildAt(i)
+            if (child is LinearLayout && child.tag == OWN_LEFT_CONTAINER_TAG) {
+                leftMoveContainerRef = WeakReference(child)
+                return child
+            }
+        }
+        val container = LinearLayout(clock.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            tag = OWN_LEFT_CONTAINER_TAG
+            layoutParams = if (clockParent is LinearLayout) {
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ).apply { gravity = Gravity.CENTER_VERTICAL }
+            } else {
+                ViewGroup.MarginLayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
+        }
+        val index = clockParent.indexOfChild(clock)
+        clockParent.addView(container, index + 1)
+        leftMoveContainerRef = WeakReference(container)
+        return container
+    }
+
+    /** Container displacement == clock displacement, every frame. */
+    private fun syncLeftMoveTranslation() {
+        val container = leftMoveContainerRef?.get() ?: return
+        if (abs(container.translationX - appliedClockOffset) > 0.01f) {
+            container.translationX = appliedClockOffset
+        }
+    }
+
+    /**
+     * Fail-open / switch off / yield: clones removed, pristine
+     * block list re-applied so right-cluster icons return.
+     */
+    private fun teardownLeftMove() {
+        val hadClones = leftClones.isNotEmpty()
+        for ((_, clone) in leftClones) {
+            unregisterDarkReceiver(clone)
+            runCatching { (clone.parent as? ViewGroup)?.removeView(clone) }
+        }
+        leftClones.clear()
+        leftMoveContainerRef?.get()?.let { container ->
+            runCatching {
+                container.translationX = 0f
+                container.alpha = 1f
+                container.visibility = View.VISIBLE
+                (container.parent as? ViewGroup)?.removeView(container)
+            }
+        }
+        leftMoveContainerRef = null
+        mainContainerKeyguardHidden = false
+        leftMoveLogged = false
+        leftMoveMissingLogged = false
+        if (hadClones) {
+            reapplyBlockList()
+            Log.i(Prefs.TAG, "privacy left move teardown, blocklist restored")
+        }
+    }
+
+    // ------------------------------------- keyguard left-move (1.4.8)
+
+    /**
+     * Lockscreen scope, adapted from HyperTweak LeftContainerHooker
+     * (GPL-3.0): capture MiuiKeyguardStatusBarView via its
+     * controller, render the same selected clones in a container
+     * overlaying keyguard_left_frame right after the keyguard
+     * clock (host views are never reparented), hide right
+     * originals through the keyguard manager block list.
+     * Fail-open: any missing piece leaves the lockscreen native.
+     */
+    private fun hookKeyguardLeftMove(classLoader: ClassLoader) {
+        val controllerClass = Class.forName(
+            "com.android.systemui.statusbar.phone.KeyguardStatusBarViewController",
+            false, classLoader,
+        )
+        val attached = controllerClass.declaredMethods.firstOrNull {
+            it.name == "onViewAttached" && it.parameterTypes.isEmpty()
+        } ?: return
+        attached.isAccessible = true
+        hook(attached) { chain ->
+            val result = chain.proceed()
+            runCatching { captureKeyguard(chain.thisObject) }
+                .onFailure {
+                    Log.w(Prefs.TAG, "keyguard left capture failed", it)
+                }
+            geometryDirty = true
+            leftReconcileDirty = true
+            schedule("privacy-left-kg-attached")
+            result
+        }
+        val detached = controllerClass.declaredMethods.firstOrNull {
+            it.name == "onViewDetached" && it.parameterTypes.isEmpty()
+        }
+        if (detached != null) {
+            detached.isAccessible = true
+            hook(detached) { chain ->
+                runCatching { teardownKeyguardLeftMove() }
+                val result = chain.proceed()
+                // 1.5.3: unlock detaches the keyguard layer;
+                // restore the main container immediately.
+                postMain {
+                    runCatching {
+                        cachedKeyguardShowingMs = 0L
+                        applyMainContainerKeyguardGate("kg-ctrl-detach")
+                        if (!keyguardShowingNow()) {
+                            leftReconcileDirty = true
+                            schedule("kg-unlock")
+                        }
+                        dumpLockState("kg-ctrl-detach")
+                    }
+                }
+                result
+            }
+        }
+        // 1.5.2: capture EVERY MiuiKeyguardStatusBarView instance
+        // at inflate/attach, not only via the controller. The
+        // lockscreen and AOD may use different instances (or the
+        // controller attaches before our hook installs); a clone
+        // container in an uncaptured instance was invisible to
+        // the old single-frame sweep.
+        val viewClass = runCatching {
+            Class.forName(
+                "com.android.systemui.statusbar.phone.MiuiKeyguardStatusBarView",
+                false, classLoader,
+            )
+        }.getOrNull() ?: return
+        for (name in listOf("onFinishInflate", "onAttachedToWindow")) {
+            val m = viewClass.declaredMethods.firstOrNull {
+                it.name == name && it.parameterTypes.isEmpty()
+            } ?: continue
+            m.isAccessible = true
+            hook(m) { chain ->
+                val result = chain.proceed()
+                runCatching {
+                    (chain.thisObject as? ViewGroup)?.let {
+                        captureKeyguardView(it)
+                    }
+                }.onFailure {
+                    Log.w(Prefs.TAG, "keyguard view capture failed", it)
+                }
+                geometryDirty = true
+                leftReconcileDirty = true
+                schedule("privacy-left-kg-view")
+                result
+            }
+        }
+    }
+
+    private fun captureKeyguard(controller: Any?) {
+        if (controller == null) return
+        val view = hierarchyField(controller.javaClass, "mView")
+            ?.get(controller) as? ViewGroup ?: return
+        captureKeyguardView(view)
+    }
+
+    private fun captureKeyguardView(view: ViewGroup) {
+        if (view.javaClass.name !=
+            "com.android.systemui.statusbar.phone.MiuiKeyguardStatusBarView"
+        ) return
+        // 1.5.2: remember every instance (lockscreen + AOD).
+        kgRootRefs.removeAll { it.get() == null }
+        if (kgRootRefs.none { it.get() === view }) {
+            kgRootRefs.add(WeakReference(view))
+        }
+        // 1.5.3: attach/detach of any keyguard instance (lock,
+        // unlock, AOD entry/exit) re-applies the main gate.
+        if (kgAttachListened.add(view)) {
+            runCatching {
+                view.addOnAttachStateChangeListener(
+                    object : View.OnAttachStateChangeListener {
+                        override fun onViewAttachedToWindow(v: View) {
+                            postMain {
+                                runCatching {
+                                    cachedKeyguardShowingMs = 0L
+                                    applyMainContainerKeyguardGate(
+                                        "kg-attach",
+                                    )
+                                    if (!kgClonesActive()) {
+                                        sweepKeyguardOrphans(
+                                            force = true,
+                                        )
+                                    }
+                                    dumpLockState("kg-attach")
+                                }
+                            }
+                        }
+
+                        override fun onViewDetachedFromWindow(v: View) {
+                            postMain {
+                                runCatching {
+                                    cachedKeyguardShowingMs = 0L
+                                    applyMainContainerKeyguardGate(
+                                        "kg-detach",
+                                    )
+                                    if (!keyguardShowingNow()) {
+                                        leftReconcileDirty = true
+                                        schedule("kg-unlock")
+                                    }
+                                    dumpLockState("kg-detach")
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        // 1.5.0: capture frame/clock FIRST. The old order returned
+        // early when manager/group was not ready at attach time,
+        // leaving kgFrameRef null forever -- orphan sweep then
+        // silently no-oped and HOME-mode lockscreen clones stayed.
+        fun id(name: String): Int =
+            view.resources.getIdentifier(name, "id", "com.android.systemui")
+        val frame = view.findViewById<View>(id("keyguard_left_frame"))
+            as? ViewGroup
+        val clock = view.findViewById<View>(id("keyguard_clock"))
+        if (frame != null) kgFrameRef = WeakReference(frame)
+        if (clock != null) kgClockRef = WeakReference(clock)
+        val manager = hierarchyField(view.javaClass, "mTintedIconManager")
+            ?.get(view)
+        if (manager != null) {
+            kgManagerRef = WeakReference(manager)
+            val right = hierarchyField(manager.javaClass, "mGroup")
+                ?.get(manager) as? ViewGroup
+            if (right != null) kgRightRef = WeakReference(right)
+        }
+        // Strict scope: HOME/OFF (or lock-hide) never renders
+        // keyguard clones. Deep sweep on capture across ALL known
+        // keyguard roots, in case a container ended up outside
+        // keyguard_left_frame or in another (AOD) instance.
+        if (!kgClonesActive()) {
+            sweepKeyguardOrphans(deepRoot = view)
+            ensureKeyguardBlockList()
+        } else {
+            restoreKgLockHideAlpha()
+        }
+        // 1.5.3: capture implies lockscreen/AOD is (becoming)
+        // visible; gate the main container right away.
+        cachedKeyguardShowingMs = 0L
+        applyMainContainerKeyguardGate("kg-capture")
+        dumpLockState("kg-capture")
+    }
+
+    /**
+     * 1.5.2: remove own-tagged containers from EVERY captured
+     * keyguard root/frame (lockscreen + AOD instances), then, if
+     * lock-hide is on, alpha-lock any remaining left-side
+     * selected-slot icon view in those trees. Device proof the
+     * residue is ours: disabling the module removes the mute
+     * beside the carrier. The old sweep searched only the single
+     * kgFrameRef instance and ran only on geometry frames, which
+     * do not run while locked/dozing.
+     */
+    private fun sweepKeyguardOrphans(
+        deepRoot: View? = null,
+        force: Boolean = false,
+    ) {
+        if (kgClonesActive()) return
+        // Geometry-path calls are throttled (deep tree walk must
+        // not ride the animation loop); capture/settings/icon
+        // events force an immediate sweep.
+        val nowMs = SystemClock.uptimeMillis()
+        if (!force && deepRoot == null &&
+            nowMs - lastKgSweepMs < 1000L
+        ) {
+            return
+        }
+        lastKgSweepMs = nowMs
+        var removed = false
+        // Known container wherever it ended up parented.
+        kgContainerRef?.get()?.let { container ->
+            if (container.parent != null) {
+                runCatching {
+                    // 1.5.3: GONE first, then remove -- no frame
+                    // may draw it between sweep and detach.
+                    container.visibility = View.GONE
+                    (container.parent as? ViewGroup)?.removeView(container)
+                }
+                removed = true
+            }
+        }
+        val roots = LinkedHashSet<View>()
+        deepRoot?.let { roots.add(it) }
+        kgRootRefs.removeAll { it.get() == null }
+        for (ref in kgRootRefs) ref.get()?.let { roots.add(it) }
+        kgFrameRef?.get()?.let { roots.add(it) }
+        for (root in roots) {
+            val orphans = mutableListOf<View>()
+            collectByTag(root, OWN_LEFT_CONTAINER_TAG, 0, orphans)
+            for (orphan in orphans) {
+                runCatching {
+                    orphan.visibility = View.GONE
+                    (orphan.parent as? ViewGroup)?.removeView(orphan)
+                }
+                if (orphan.parent == null) removed = true
+            }
+        }
+        if (removed) {
+            kgClones.clear()
+            kgContainerRef = null
+            kgLogged = false
+            // Right originals back: pristine list only (lock-hide
+            // re-blocks selected slots via ensureKeyguardBlockList).
+            reapplyBlockList(kgManagerRef?.get(), kgPristineBlockList)
+            Log.i(
+                Prefs.TAG,
+                "privacy left move keyguard orphan swept " +
+                    "(scope=${Prefs.privacyLeftMode} " +
+                    "lockHide=${Prefs.privacyLockHide} roots=${roots.size})",
+            )
+        }
+        if (Prefs.privacyLockHide) {
+            applyKgLockHideAlpha(roots)
+        } else {
+            restoreKgLockHideAlpha()
+        }
+        // 1.5.3: the residue may not be in a keyguard tree at
+        // all (main-bar show-through); gate + dump every sweep.
+        applyMainContainerKeyguardGate("sweep")
+        dumpLockState("sweep")
+    }
+
+    private fun collectByTag(
+        view: View,
+        tag: String,
+        depth: Int,
+        out: MutableList<View>,
+    ) {
+        if (view.tag == tag) {
+            out.add(view)
+            return
+        }
+        if (view !is ViewGroup || depth >= 12) return
+        for (i in 0 until view.childCount) {
+            collectByTag(view.getChildAt(i), tag, depth + 1, out)
+        }
+    }
+
+    /**
+     * Lock-hide left-side guarantee: any selected-slot icon view
+     * inside a keyguard tree but outside the right cluster (own
+     * clone that escaped removal, HyperTweak clone container, or
+     * a native left copy beside the carrier / in AOD) is
+     * alpha-locked to 0. Views are never removed unless ours;
+     * alpha is restored when lock-hide turns off. Event-driven
+     * only (capture/settings/icon events/geometry reconcile),
+     * never on the animation frame path.
+     */
+    private fun applyKgLockHideAlpha(roots: Set<View>) {
+        val selected = Prefs.selectedLeftSlots().toSet()
+        if (selected.isEmpty()) return
+        val right = kgRightRef?.get()
+        var locked = 0
+        for (root in roots) {
+            val hits = mutableListOf<View>()
+            collectKgLeftIcons(root, right, selected, 0, hits)
+            for (hit in hits) {
+                if (hit !in kgAlphaLockedViews) {
+                    kgAlphaSaved[hit] = hit.alpha
+                    kgAlphaLockedViews.add(hit)
+                    locked++
+                }
+                if (hit.alpha != 0f) setPrivacyAlpha(hit, 0f)
+            }
+        }
+        if (locked > 0) {
+            refreshPrivacyLockActive()
+            Log.i(
+                Prefs.TAG,
+                "privacy lock hide left alpha-locked=$locked " +
+                    "total=${kgAlphaLockedViews.size}",
+            )
+        }
+    }
+
+    private fun collectKgLeftIcons(
+        view: View,
+        right: View?,
+        selected: Set<String>,
+        depth: Int,
+        out: MutableList<View>,
+    ) {
+        if (view === right) return
+        // HyperTweak's container: hide whole, never remove it.
+        if (view.tag == LEFT_CONTAINER_TAG) {
+            out.add(view)
+            return
+        }
+        val slot = slotOf(view)
+        if (slot != null && slot in selected) {
+            out.add(view)
+            return
+        }
+        if (view !is ViewGroup || depth >= 12) return
+        for (i in 0 until view.childCount) {
+            collectKgLeftIcons(
+                view.getChildAt(i), right, selected, depth + 1, out,
+            )
+        }
+    }
+
+    private fun restoreKgLockHideAlpha() {
+        if (kgAlphaLockedViews.isEmpty()) return
+        val views = kgAlphaLockedViews.toList()
+        kgAlphaLockedViews.clear()
+        refreshPrivacyLockActive()
+        for (view in views) {
+            runCatching {
+                setPrivacyAlpha(view, kgAlphaSaved[view] ?: 1f)
+            }
+        }
+        kgAlphaSaved.clear()
+    }
+
+    private fun updateKeyguardLeftMove() {
+        if (!kgClonesActive()) {
+            if (kgClones.isNotEmpty() || kgContainerRef?.get() != null) {
+                teardownKeyguardLeftMove()
+            }
+            sweepKeyguardOrphans()
+            ensureKeyguardBlockList()
+            return
+        }
+        val frame = kgFrameRef?.get() ?: return
+        val clock = kgClockRef?.get() ?: return
+        val right = kgRightRef?.get() ?: return
+        if (!frame.isAttachedToWindow) return
+        val nowMs = SystemClock.uptimeMillis()
+        if (kgLogged && !leftReconcileDirty &&
+            nowMs - lastKgReconcileMs < LEFT_MOVE_RECONCILE_MS
+        ) {
+            return
+        }
+        // Yield to a populated HyperTweak keyguard container.
+        val ht = findByTag(frame, LEFT_CONTAINER_TAG, 0)
+        if (ht is ViewGroup && ht.childCount > 0) {
+            if (kgClones.isNotEmpty() || kgContainerRef?.get() != null) {
+                teardownKeyguardLeftMove()
+            }
+            return
+        }
+        lastKgReconcileMs = nowMs
+        restoreKgLockHideAlpha()
+        val container = ensureKeyguardContainer(frame, clock)
+        syncLeftClones(
+            right, container,
+            clones = kgClones,
+            pristine = kgPristineBlockList,
+            manager = kgManagerRef?.get(),
+            onChanged = {
+                reapplyBlockList(kgManagerRef?.get(), kgPristineBlockList)
+            },
+        )
+        syncCloneTint()
+        // Lock-hide just turned off: desired list shrinks back
+        // to clone slots even if no clone changed this pass.
+        ensureKeyguardBlockList()
+        if (!kgLogged && kgClones.isNotEmpty()) {
+            kgLogged = true
+            Log.i(
+                Prefs.TAG,
+                "privacy left move keyguard clones " +
+                    "slots=${kgClones.keys.sorted()}",
+            )
+        }
+    }
+
+    private fun ensureKeyguardContainer(
+        frame: ViewGroup,
+        clock: View,
+    ): LinearLayout {
+        val density = frame.resources.displayMetrics.density
+        val marginStart = clock.left + clock.width +
+            (Prefs.privacyLeftMarginDp * density).roundToInt()
+        kgContainerRef?.get()?.let { existing ->
+            if (existing.parent === frame) {
+                (existing.layoutParams as? ViewGroup.MarginLayoutParams)
+                    ?.let { lp ->
+                        if (lp.marginStart != marginStart) {
+                            lp.marginStart = marginStart
+                            existing.layoutParams = lp
+                        }
+                    }
+                return existing
+            }
+            (existing.parent as? ViewGroup)?.removeView(existing)
+        }
+        val container = LinearLayout(frame.context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            tag = OWN_LEFT_CONTAINER_TAG
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.START or Gravity.CENTER_VERTICAL,
+            ).apply { this.marginStart = marginStart }
+        }
+        frame.addView(container)
+        kgContainerRef = WeakReference(container)
+        return container
+    }
+
+    private fun teardownKeyguardLeftMove() {
+        val hadClones = kgClones.isNotEmpty()
+        for ((_, clone) in kgClones) {
+            unregisterDarkReceiver(clone, kgManagerRef?.get())
+            runCatching { (clone.parent as? ViewGroup)?.removeView(clone) }
+        }
+        kgClones.clear()
+        kgContainerRef?.get()?.let { container ->
+            runCatching { (container.parent as? ViewGroup)?.removeView(container) }
+        }
+        kgContainerRef = null
+        kgLogged = false
+        sweepKeyguardOrphans()
+        if (hadClones) {
+            reapplyBlockList(kgManagerRef?.get(), kgPristineBlockList)
+            Log.i(Prefs.TAG, "privacy left move keyguard teardown")
+        }
     }
 
     // ------------------------------------------------- privacy icon hide
@@ -2125,45 +4263,58 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val target = if (hide) 0f else 1f
         // Engage the source lock before fading out; release it
         // before fading back in so the restore is never clamped.
-        if (!hide) privacyLockHide = false
-        val container = findPrivacyContainer()
-        if (container != null) {
-            val old = privacyContainerRef?.get()
-            if (old !== container) {
-                privacyAnimator?.cancel()
-                privacyAnimator = null
-                old?.let { runCatching { setPrivacyAlpha(it, 1f) } }
-                privacyContainerRef = WeakReference(container)
-                privacyTargetAlpha = -1f // force apply on the new view
-                if (!privacyLoggedContainer) {
-                    privacyLoggedContainer = true
-                    Log.i(
-                        Prefs.TAG,
-                        "privacy hide container found tag=$LEFT_CONTAINER_TAG " +
-                            "class=${container.javaClass.name} " +
-                            "slots=${privacyContainerSlots(container)}",
-                    )
-                }
-            }
-            attachPrivacyGuard(container)
-            if (hide) {
-                privacyAnimatedAlpha = min(privacyAnimatedAlpha, container.alpha)
-                privacyLockHide = true
-            }
-            if (privacyTargetAlpha != target ||
-                (privacyAnimator == null && abs(container.alpha - target) > 0.01f)
-            ) {
-                privacyTargetAlpha = target
-                animatePrivacyAlpha(container, target)
-            }
-        } else if (privacyContainerRef?.get() != null) {
-            // Container vanished (HyperTweak teardown): nothing to
-            // restore, drop the reference.
+        if (!hide) { privacyLockHide = false; refreshPrivacyLockActive() }
+        // 1.4.5: fade BOTH left-move containers (HyperTweak's and
+        // our own) so island hide works whichever module moved
+        // the icons; normally only one exists.
+        val containers = findPrivacyContainers()
+        val previous = privacyContainerRefs.mapNotNull { it.get() }
+        if (previous.size != containers.size ||
+            previous.zip(containers).any { (a, b) -> a !== b }
+        ) {
             privacyAnimator?.cancel()
             privacyAnimator = null
-            detachPrivacyGuard()
+            for (old in previous) {
+                if (containers.none { it === old }) {
+                    runCatching { setPrivacyAlpha(old, 1f) }
+                }
+            }
+            privacyContainerRefs = containers.map { WeakReference(it) }
+            privacyTargetAlpha = -1f // force apply on the new set
+            if (containers.isNotEmpty() && !privacyLoggedContainer) {
+                privacyLoggedContainer = true
+                Log.i(
+                    Prefs.TAG,
+                    "privacy hide containers=" +
+                        containers.joinToString { "${it.tag}:${privacyContainerSlots(it)}" },
+                )
+            }
+        }
+        if (containers.isNotEmpty()) {
+            for (container in containers) attachPrivacyGuard(container)
+            if (hide) {
+                privacyAnimatedAlpha = min(
+                    privacyAnimatedAlpha,
+                    containers.minOf { it.alpha },
+                )
+                privacyLockHide = true
+                refreshPrivacyLockActive()
+            }
+            if (privacyTargetAlpha != target ||
+                (privacyAnimator == null &&
+                    containers.any { abs(it.alpha - target) > 0.01f })
+            ) {
+                privacyTargetAlpha = target
+                animatePrivacyAlpha(containers, target)
+            }
+        } else if (previous.isNotEmpty()) {
+            // Containers vanished: nothing to restore, drop refs.
+            privacyAnimator?.cancel()
+            privacyAnimator = null
+            detachPrivacyGuards()
             privacyLockHide = false
-            privacyContainerRef = null
+            refreshPrivacyLockActive()
+            privacyContainerRefs = emptyList()
             privacyTargetAlpha = 1f
         }
         updateControlCentrePrivacy(hide)
@@ -2190,22 +4341,49 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         } else if (now - pendingPrivacySinceMs >= MARGIN_STATE_DEBOUNCE_MS) {
             privacyIslandPresent = rawPresent
             pendingPrivacyPresent = null
-            Log.i(Prefs.TAG, "privacy hide islandPresent=$privacyIslandPresent")
+            if (DEBUG_DIAG) Log.i(Prefs.TAG, "privacy hide islandPresent=$privacyIslandPresent")
         }
         return privacyIslandPresent
     }
 
-    private fun findPrivacyContainer(): View? {
-        val bar = barRef?.get() ?: return null
-        // Fast path: sibling of the clock in the left container.
-        val clockParent = clockRef?.get()?.parent as? ViewGroup
-        if (clockParent != null) {
-            for (i in 0 until clockParent.childCount) {
-                val child = clockParent.getChildAt(i)
-                if (child.tag == LEFT_CONTAINER_TAG) return child
-            }
+    private fun findPrivacyContainers(): List<View> {
+        // 1.4.6: reuse attached cached containers; full tag scan
+        // at most every 500ms instead of every frame.
+        val cached = privacyContainerRefs.mapNotNull { it.get() }
+            .filter { it.isAttachedToWindow }
+        val nowMs = SystemClock.uptimeMillis()
+        if (cached.isNotEmpty() &&
+            nowMs - lastPrivacyScanMs < PRIVACY_SCAN_MS
+        ) {
+            return cached
         }
-        return findByTag(bar, LEFT_CONTAINER_TAG, 0)
+        // 1.5.5: empty cache previously bypassed the throttle,
+        // so with no left-move container the whole status bar
+        // was tag-scanned on every 64ms geometry refresh.
+        // Empty-result scans now throttle to 500ms (a container
+        // appearing is picked up within half a second).
+        if (cached.isEmpty() && lastPrivacyScanMs != 0L &&
+            nowMs - lastPrivacyScanMs < 500L
+        ) {
+            return cached
+        }
+        lastPrivacyScanMs = nowMs
+        val bar = barRef?.get() ?: return cached
+        val found = mutableListOf<View>()
+        for (tag in listOf(LEFT_CONTAINER_TAG, OWN_LEFT_CONTAINER_TAG)) {
+            // Fast path: sibling of the clock in the left container.
+            var hit: View? = null
+            val clockParent = clockRef?.get()?.parent as? ViewGroup
+            if (clockParent != null) {
+                for (i in 0 until clockParent.childCount) {
+                    val child = clockParent.getChildAt(i)
+                    if (child.tag == tag) { hit = child; break }
+                }
+            }
+            if (hit == null) hit = findByTag(bar, tag, 0)
+            if (hit != null && found.none { it === hit }) found.add(hit)
+        }
+        return found
     }
 
     private fun findByTag(view: View, tag: String, depth: Int): View? {
@@ -2223,41 +4401,43 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             .mapNotNull { slotOf(container.getChildAt(it)) }
     }
 
+    private val slotMethods = HashMap<Class<*>, Method?>()
+
     private fun slotOf(view: View): String? {
-        if (!slotGetterResolved) {
-            slotGetterResolved = true
+        val getter = slotMethods.getOrPut(view.javaClass) {
             var c: Class<*>? = view.javaClass
-            while (c != null && slotGetter == null) {
+            var found: Method? = null
+            while (c != null && found == null) {
                 val current = c
-                slotGetter = current.interfaces.firstNotNullOfOrNull { iface ->
+                found = current.interfaces.firstNotNullOfOrNull { iface ->
                     runCatching { iface.getMethod("getSlot") }.getOrNull()
                 } ?: runCatching { current.getMethod("getSlot") }.getOrNull()
                 c = c.superclass
             }
-        }
-        val getter = slotGetter ?: return null
+            found
+        } ?: return null
         return runCatching { getter.invoke(view) as? String }.getOrNull()
     }
 
-    private fun animatePrivacyAlpha(container: View, target: Float) {
+    private fun animatePrivacyAlpha(containers: List<View>, target: Float) {
         privacyAnimator?.cancel()
+        val start = containers.minOfOrNull { it.alpha } ?: target
         if (!ValueAnimator.areAnimatorsEnabled() ||
-            abs(container.alpha - target) < 0.01f
+            containers.all { abs(it.alpha - target) < 0.01f }
         ) {
             privacyAnimatedAlpha = target
-            setPrivacyAlpha(container, target)
+            for (container in containers) setPrivacyAlpha(container, target)
             privacyAnimator = null
             return
         }
-        privacyAnimator = ValueAnimator.ofFloat(container.alpha, target).apply {
+        privacyAnimator = ValueAnimator.ofFloat(start, target).apply {
             duration = PRIVACY_FADE_MS
+            interpolator = DecelerateInterpolator()
             addUpdateListener {
                 val value = it.animatedValue as Float
                 privacyAnimatedAlpha = value
-                setPrivacyAlpha(container, value)
+                for (container in containers) setPrivacyAlpha(container, value)
             }
-            // 1.2.8: clear the reference on end/cancel; a stale
-            // non-null animator blocked the alpha re-assert check.
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     if (privacyAnimator === this@apply) privacyAnimator = null
@@ -2270,10 +4450,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         }
     }
 
-
     private fun attachPrivacyGuard(container: View) {
-        if (privacyGuardView?.get() === container && privacyGuardListener != null) return
-        detachPrivacyGuard()
+        if (privacyGuardListeners.containsKey(container)) return
+        // New container: fresh guard budget (matches pre-1.4.5
+        // single-container behaviour where attach reset these).
         privacyGuardDisabled = false
         privacyGuardCorrections = 0
         val listener = ViewTreeObserver.OnPreDrawListener {
@@ -2301,23 +4481,21 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             }.onFailure { Log.w(Prefs.TAG, "privacy hide guard failed", it) }
             true
         }
-        privacyGuardListener = listener
-        privacyGuardView = WeakReference(container)
+        privacyGuardListeners[container] = listener
         runCatching { container.viewTreeObserver.addOnPreDrawListener(listener) }
     }
 
-    private fun detachPrivacyGuard() {
-        val view = privacyGuardView?.get()
-        val listener = privacyGuardListener
-        if (view != null && listener != null) {
+    private fun detachPrivacyGuards() {
+        for ((view, listener) in privacyGuardListeners.entries.toList()) {
             runCatching {
                 if (view.viewTreeObserver.isAlive) {
                     view.viewTreeObserver.removeOnPreDrawListener(listener)
                 }
             }
         }
-        privacyGuardView = null
-        privacyGuardListener = null
+        privacyGuardListeners.clear()
+        privacyGuardDisabled = false
+        privacyGuardCorrections = 0
     }
 
     /**
@@ -2333,6 +4511,15 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             restoreControlCentrePrivacy()
             return
         }
+        // 1.4.6: slot traversal throttled like the left-move
+        // reconcile; guards keep already-hidden icons hidden.
+        val nowMs = SystemClock.uptimeMillis()
+        if (ccHiddenAlphas.isNotEmpty() &&
+            nowMs - lastCcPrivacyMs < LEFT_MOVE_RECONCILE_MS
+        ) {
+            return
+        }
+        lastCcPrivacyMs = nowMs
         ccRowRefs.removeAll { it.get() == null }
         for (ref in ccRowRefs) {
             val row = ref.get() ?: continue
@@ -2348,6 +4535,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 ccHiddenAlphas[view] = view.alpha
             }
             ccLockedViews.add(view)
+            privacyLockActive = true
             if (view.alpha != 0f) setPrivacyAlpha(view, 0f)
             if (!ccGuardListeners.containsKey(view)) {
                 val listener = ViewTreeObserver.OnPreDrawListener {
@@ -2373,6 +4561,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val entries = ccHiddenAlphas.entries.toList()
         ccHiddenAlphas.clear()
         ccLockedViews.clear()
+        refreshPrivacyLockActive()
         for ((view, listener) in ccGuardListeners.entries.toList()) {
             runCatching {
                 if (view.viewTreeObserver.isAlive) {
@@ -2393,9 +4582,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             privacyAnimator = null
             privacyTargetAlpha = 1f
             privacyLockHide = false
+            privacyLockActive = false
             privacyAnimatedAlpha = 1f
-            detachPrivacyGuard()
-            privacyContainerRef?.get()?.let { setPrivacyAlpha(it, 1f) }
+            detachPrivacyGuards()
+            for (ref in privacyContainerRefs) ref.get()?.let { setPrivacyAlpha(it, 1f) }
             privacyTargetAlpha = 1f
             restoreControlCentrePrivacy()
         }.onFailure { Log.w(Prefs.TAG, "privacy hide restore failed", it) }
@@ -2422,6 +4612,8 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             "miui.systemui.dynamicisland.window.content.DynamicIslandContentView"
         private const val STATUS_BAR_CLASS =
             "com.android.systemui.statusbar.phone.MiuiPhoneStatusBarView"
+        private const val KEYGUARD_VIEW_CLASS =
+            "com.android.systemui.statusbar.phone.MiuiKeyguardStatusBarView"
         private val TOUCH_OBSERVE_CLASSES = setOf(
             ISLAND_ROOT_CLASS, CONTENT_VIEW_CLASS, STATUS_BAR_CLASS,
         )
@@ -2444,8 +4636,21 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         private const val ENTRY_ISLAND_GAP_DP = 6f
         private const val CLOCK_MIN_MARGIN_DP = 6f
         private const val RETURN_EXTRA_SQUEEZE_DP = 4f
-        private const val TIME_CONSTANT_MS = 110f
-        private const val MARGIN_STATE_DEBOUNCE_MS = 150L
+        // 1.4.9 critically-damped base-offset spring: omega=20
+        // rad/s (stiffness omega^2, damping 2*omega), no overshoot.
+        private const val SMOOTH_STIFFNESS = 400f
+        private const val SMOOTH_DAMPING = 40f
+        // 1.5.7 right-cluster spring: back to omega=20 critically
+        // damped, identical to the clock, so both sides move in
+        // normalised sync without the omega=26 fling. Velocity
+        // capped; large one-frame target jumps shed most of the
+        // inherited velocity. Still no overshoot by construction.
+        private const val RIGHT_STIFFNESS = 400f
+        private const val RIGHT_DAMPING = 40f
+        private const val RIGHT_MAX_VEL_DP_PER_SEC = 380f
+        private const val RIGHT_JUMP_SHED_DP = 40f
+        private const val RIGHT_JUMP_VEL_KEEP = 0.3f
+        private const val MARGIN_STATE_DEBOUNCE_MS = 80L
         private const val GEOMETRY_HOLD_MS = 400L
         private const val OUTLIER_TOLERANCE_DP = 48f
         // Predictive spring: 1.3.4 omega ~30rad/s, damping ratio
@@ -2458,6 +4663,18 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // hypertweak-src): the left-moved icon container after the
         // clock. Exact tag match only -- never guess siblings.
         private const val LEFT_CONTAINER_TAG = "hypertweak_left_container"
+        // 1.4.5 our own left-move container (see updatePrivacyLeftMove).
+        private const val OWN_LEFT_CONTAINER_TAG = "hypertlovez_left_container"
+        // Native slots we left-move, in display order. Same icon
+        // family the user asked for (zen/alarm/mute/...); signal,
+        // Wi-Fi, battery and the camera/mic privacy dots are never
+        // moved. hypertweak_rotation_lock is HyperTweak's own
+        // synthetic slot and is deliberately excluded.
+        private val LEFT_MOVE_SLOTS = listOf(
+            "zen", "mute", "volume", "alarm_clock", "location", "gps",
+            "hotspot", "bluetooth", "nfc", "vpn", "airplane", "headset",
+            "wireless_headset",
+        )
         private const val PRIVACY_FADE_MS = 200L
         private val CC_ROW_CLASSES = listOf(
             "com.android.systemui.controlcenter.phone.widget.ControlCenterStatusBarIcon",
@@ -2471,8 +4688,23 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             "hotspot", "bluetooth", "nfc", "vpn", "airplane", "headset",
             "wireless_headset", "hypertweak_rotation_lock",
         )
-        private const val STABLE_FRAMES = 10
-        private const val MAX_LOOP_MS = 3000L
+        // 1.4.4 anti-tremble target deadband (see onFrame).
+        private const val TARGET_DEADBAND_PX = 1.25f
+        // 1.5.0 extreme smoothness throttles: geometry refresh
+        // decoupled from frames, reconcile event-driven with a
+        // long coalescing window, diagnostics off by default.
+        private const val DEBUG_DIAG = false
+        private val LIMIT_ICON_NAMES = arrayOf("battery", "mobile_signal_container")
+        private const val GEOMETRY_REFRESH_MS = 64L
+        private const val GEOMETRY_REFRESH_FAST_MS = 32L
+        private const val DISCOVERY_MS = 1000L
+        private const val LEFT_MOVE_RECONCILE_MS = 1200L
+        private const val ISLAND_LOG_MIN_MS = 500L
+        private const val PRIVACY_SCAN_MS = 2000L
+        private const val STABLE_FRAMES = 3
+        private const val MAX_LOOP_MS = 6000L
+        private const val WINDOW_COMMIT_MIN_MS = 32L
+        private const val WINDOW_COMMIT_MIN_PX = 2
         private val RELEVANT_ACTIONS = setOf(
             "action_back_add_island",
             "action_back_remove_island",

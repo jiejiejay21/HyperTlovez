@@ -16,6 +16,78 @@ object Prefs {
     const val KEY_HIDE_PRIVACY_WITH_ISLAND = "hypertlovez_hide_privacy_with_island"
     const val KEY_PRIVACY_HIDE_STATUS_BAR_ONLY =
         "hypertlovez_privacy_hide_status_bar_only"
+    const val KEY_PRIVACY_LEFT_MOVE = "hypertlovez_privacy_left_move"
+    const val KEY_PRIVACY_LEFT_MARGIN_DP = "hypertlovez_privacy_left_margin_dp"
+    // 1.4.8 whole icon-left block adapted from HyperTweak
+    // (TakeKazeX/HyperTweak, GPL-3.0): enable scope + per-icon
+    // toggles. Mode migrates from the 1.4.5-1.4.7 boolean.
+    const val KEY_PRIVACY_LEFT_MODE = "hypertlovez_privacy_left_mode"
+    // 1.5.1 lockscreen hide: independent of the left-move scope.
+    // On (default): selected privacy slots never show on the
+    // lockscreen -- no left clones, right originals blocked via
+    // the keyguard manager block list. Off: lockscreen follows
+    // the scope exactly as before (HOME_LOCK renders clones).
+    const val KEY_PRIVACY_LOCK_HIDE = "hypertlovez_privacy_lock_hide"
+    const val LEFT_MODE_OFF = 0
+    const val LEFT_MODE_HOME = 1
+    const val LEFT_MODE_HOME_LOCK = 2
+
+    data class LeftIconOption(
+        val id: String,
+        val label: String,
+        val slots: List<String>,
+        val defaultOn: Boolean,
+    ) {
+        val key: String get() = "hypertlovez_left_icon_$id"
+    }
+
+    // Same options/order/defaults as the user's HyperTweak
+    // screenshot: zen/volume/location on, the rest (incl.
+    // alarm_clock) off -- an off icon is never cloned, so a
+    // system-hidden alarm can never reappear beside the clock.
+    val LEFT_ICON_OPTIONS = listOf(
+        LeftIconOption("zen", "勿扰", listOf("zen"), true),
+        LeftIconOption("volume", "静音 / 振动", listOf("volume", "mute"), true),
+        LeftIconOption("hotspot", "热点", listOf("hotspot"), false),
+        LeftIconOption("alarm_clock", "闹钟", listOf("alarm_clock"), false),
+        LeftIconOption("location", "定位", listOf("location", "gps"), true),
+        LeftIconOption("bluetooth", "蓝牙", listOf("bluetooth"), false),
+        LeftIconOption("nfc", "NFC", listOf("nfc"), false),
+        LeftIconOption("vpn", "VPN", listOf("vpn"), false),
+        LeftIconOption("airplane", "飞行模式", listOf("airplane"), false),
+        LeftIconOption(
+            "headset", "耳机", listOf("headset", "wireless_headset"), false,
+        ),
+        LeftIconOption(
+            "rotation_lock", "旋转锁定",
+            listOf("hypertweak_rotation_lock"), false,
+        ),
+    )
+
+    fun defaultLeftIcons(): BooleanArray =
+        BooleanArray(LEFT_ICON_OPTIONS.size) { LEFT_ICON_OPTIONS[it].defaultOn }
+
+    /** Mode (migrating the legacy boolean) + per-icon toggles. */
+    fun readLeftSettings(prefs: SharedPreferences): Pair<Int, BooleanArray> {
+        val mode = if (prefs.contains(KEY_PRIVACY_LEFT_MODE)) {
+            runCatching { prefs.getInt(KEY_PRIVACY_LEFT_MODE, LEFT_MODE_OFF) }
+                .getOrDefault(LEFT_MODE_OFF)
+                .coerceIn(LEFT_MODE_OFF, LEFT_MODE_HOME_LOCK)
+        } else if (runCatching {
+                prefs.getBoolean(KEY_PRIVACY_LEFT_MOVE, DEFAULT_PRIVACY_LEFT_MOVE)
+            }.getOrDefault(DEFAULT_PRIVACY_LEFT_MOVE)
+        ) {
+            LEFT_MODE_HOME
+        } else {
+            LEFT_MODE_OFF
+        }
+        val icons = BooleanArray(LEFT_ICON_OPTIONS.size) { i ->
+            val option = LEFT_ICON_OPTIONS[i]
+            runCatching { prefs.getBoolean(option.key, option.defaultOn) }
+                .getOrDefault(option.defaultOn)
+        }
+        return mode to icons
+    }
     const val KEY_SHOW_FULL_LABEL = "hypertlovez_show_full_label"
     const val KEY_PREDICTIVE_ANIMATION = "hypertlovez_predictive_animation"
     const val KEY_PREDICTIVE_STRENGTH_DP = "hypertlovez_predictive_strength_dp"
@@ -72,6 +144,20 @@ object Prefs {
     // header keeps showing the icons.
     const val DEFAULT_HIDE_PRIVACY_WITH_ISLAND = true
     const val DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY = true
+
+    // Privacy icon left-move (1.4.5, user feedback): our own
+    // implementation moving zen/alarm/mute/... system icons to
+    // the right of the clock, following the clock's translationX
+    // component so squeeze/margins/predictive bounce never
+    // misalign them. Default OFF: users who already left-move
+    // with HyperTweak/米客 must turn that off first, otherwise
+    // two modules fight over the same icons. Margin is the gap
+    // between clock and the icon container (-8..24dp, 0 native).
+    const val DEFAULT_PRIVACY_LEFT_MOVE = false
+    const val DEFAULT_PRIVACY_LOCK_HIDE = true
+    const val DEFAULT_PRIVACY_LEFT_MARGIN_DP = 0
+    const val MIN_PRIVACY_LEFT_MARGIN_DP = -8
+    const val MAX_PRIVACY_LEFT_MARGIN_DP = 24
 
     // Full app name on the return entry (1.3.6, user feedback):
     // off (default) keeps the original rule (long names show the
@@ -189,6 +275,36 @@ object Prefs {
         private set
 
     @Volatile
+    var privacyLeftMove: Boolean = DEFAULT_PRIVACY_LEFT_MOVE
+        private set
+
+    @Volatile
+    var privacyLeftMarginDp: Int = DEFAULT_PRIVACY_LEFT_MARGIN_DP
+        private set
+
+    @Volatile
+    var privacyLeftMode: Int = LEFT_MODE_OFF
+        private set
+
+    @Volatile
+    var privacyLeftIcons: BooleanArray = defaultLeftIcons()
+        private set
+
+    @Volatile
+    var privacyLockHide: Boolean = DEFAULT_PRIVACY_LOCK_HIDE
+        private set
+
+    /** Slots selected by the per-icon toggles, in option order. */
+    fun selectedLeftSlots(): List<String> =
+        LEFT_ICON_OPTIONS.flatMapIndexed { i, option ->
+            if (privacyLeftIcons.getOrElse(i) { option.defaultOn }) {
+                option.slots
+            } else {
+                emptyList()
+            }
+        }
+
+    @Volatile
     var showFullLabel: Boolean = DEFAULT_SHOW_FULL_LABEL
         private set
 
@@ -279,6 +395,17 @@ object Prefs {
                 DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY,
             )
         }.getOrDefault(DEFAULT_PRIVACY_HIDE_STATUS_BAR_ONLY)
+        val (newPrivacyLeftMode, newPrivacyLeftIcons) = readLeftSettings(prefs)
+        val newPrivacyLeftMove = newPrivacyLeftMode != LEFT_MODE_OFF
+        val newPrivacyLockHide = runCatching {
+            prefs.getBoolean(KEY_PRIVACY_LOCK_HIDE, DEFAULT_PRIVACY_LOCK_HIDE)
+        }.getOrDefault(DEFAULT_PRIVACY_LOCK_HIDE)
+        val newPrivacyLeftMargin = runCatching {
+            prefs.getInt(
+                KEY_PRIVACY_LEFT_MARGIN_DP, DEFAULT_PRIVACY_LEFT_MARGIN_DP,
+            )
+        }.getOrDefault(DEFAULT_PRIVACY_LEFT_MARGIN_DP)
+            .coerceIn(MIN_PRIVACY_LEFT_MARGIN_DP, MAX_PRIVACY_LEFT_MARGIN_DP)
         val newShowFullLabel = runCatching {
             prefs.getBoolean(KEY_SHOW_FULL_LABEL, DEFAULT_SHOW_FULL_LABEL)
         }.getOrDefault(DEFAULT_SHOW_FULL_LABEL)
@@ -297,6 +424,11 @@ object Prefs {
             newIslandSideCenter != islandSideCenter ||
             newHidePrivacy != hidePrivacyWithIsland ||
             newPrivacyStatusBarOnly != privacyHideStatusBarOnly ||
+            newPrivacyLeftMove != privacyLeftMove ||
+            newPrivacyLeftMode != privacyLeftMode ||
+            !newPrivacyLeftIcons.contentEquals(privacyLeftIcons) ||
+            newPrivacyLeftMargin != privacyLeftMarginDp ||
+            newPrivacyLockHide != privacyLockHide ||
             newShowFullLabel != showFullLabel ||
             newPredictiveAnimation != predictiveAnimation ||
             newPredictiveStrength != predictiveStrengthDp ||
@@ -311,27 +443,19 @@ object Prefs {
         islandSideCenter = newIslandSideCenter
         hidePrivacyWithIsland = newHidePrivacy
         privacyHideStatusBarOnly = newPrivacyStatusBarOnly
+        privacyLeftMove = newPrivacyLeftMove
+        privacyLeftMode = newPrivacyLeftMode
+        privacyLeftIcons = newPrivacyLeftIcons
+        privacyLeftMarginDp = newPrivacyLeftMargin
+        privacyLockHide = newPrivacyLockHide
         showFullLabel = newShowFullLabel
         predictiveAnimation = newPredictiveAnimation
         predictiveStrengthDp = newPredictiveStrength
         marginLeftDp = newMarginLeft
         marginRightDp = newMarginRight
         if (notify && changed) {
-            Log.i(
-                TAG,
-                "settings changed enabled=$enabled offsetYDp=$offsetYDp " +
-                    "sizePercent=$sizePercent hapticEnabled=$hapticEnabled " +
-                    "hapticStrength=$hapticStrength " +
-                    "threeIslandCenter=$threeIslandCenter " +
-                    "islandSideCenter=$islandSideCenter " +
-                    "hidePrivacyWithIsland=$hidePrivacyWithIsland " +
-                    "privacyHideStatusBarOnly=$privacyHideStatusBarOnly " +
-                    "showFullLabel=$showFullLabel " +
-                    "predictiveAnimation=$predictiveAnimation " +
-                    "predictiveStrengthDp=$predictiveStrengthDp " +
-                    "marginLeftDp=${marginLeftDp.joinToString("/")} " +
-                    "marginRightDp=${marginRightDp.joinToString("/")}",
-            )
+            // 1.5.5: no per-tick settings log (slider drags
+            // flooded SystemUI log + string building).
             runCatching { onChanged?.invoke() }
             val listeners = synchronized(changedListeners) { changedListeners.toList() }
             for (listener in listeners) runCatching { listener() }

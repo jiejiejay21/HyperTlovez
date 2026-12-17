@@ -662,6 +662,16 @@ class ReturnSlotController(
     // guards on every write (stable state writes nothing, so no
     // redraw loop) and the sync circuit breaker as backstop.
     private var preDrawSyncing = false
+    // 1.5.0: reusable location arrays + ink-bounds cache so the
+    // PreDraw sync allocates nothing while the entry shows.
+    private val tmpLocA = IntArray(2)
+    private val tmpLocB = IntArray(2)
+    private val tmpLocC = IntArray(2)
+    private var inkCacheView: TextView? = null
+    private var inkCacheText: String? = null
+    private var inkCacheSize = -1f
+    private var inkCacheTop = 0
+    private var inkCacheBottom = 0
     private val preDrawListener = android.view.ViewTreeObserver.OnPreDrawListener {
         if (!preDrawSyncing && !failed &&
             (showing || slot.progress > 0f || shiftApplied)
@@ -845,13 +855,13 @@ class ReturnSlotController(
         // Computed in window coordinates: other modules (Pengeek clock
         // repositioning, HyperChanger left-icon moves) can reparent the
         // clock or the slot, so parent-relative math is not trustworthy.
-        val clockLoc = IntArray(2)
+        val clockLoc = tmpLocA
         clock.getLocationInWindow(clockLoc)
         val clockInkCenter = clockLoc[1] - clock.translationY +
             clock.baseline + inkMid(clock) + clockBaselineY
         val desiredInkCenter = clockInkCenter +
             (ENTRY_DROP_DP + offsetYDp) * density * progress
-        val buttonLoc = IntArray(2)
+        val buttonLoc = tmpLocB
         button.getLocationInWindow(buttonLoc)
         val buttonInkCenterNoShift = buttonLoc[1] - button.translationY +
             button.baseline + inkMid(button)
@@ -885,11 +895,11 @@ class ReturnSlotController(
                 guard.setEmpty()
                 return
             }
-            val slotLoc = IntArray(2)
+            val slotLoc = tmpLocC
             slot.getLocationInWindow(slotLoc)
-            clock.paint.getTextBounds(text, 0, text.length, inkBounds)
-            val clockInkTop = inkBounds.top
-            val clockInkBottom = inkBounds.bottom
+            cachedInk(clock, text)
+            val clockInkTop = inkCacheTop
+            val clockInkBottom = inkCacheBottom
             var lineLeft = Float.MAX_VALUE
             var lineRight = -Float.MAX_VALUE
             var firstBaseline = clock.baseline.toFloat()
@@ -918,11 +928,11 @@ class ReturnSlotController(
             val button = slot.button
             val buttonText = button.text?.toString().orEmpty()
             if (buttonText.isNotEmpty()) {
-                val buttonLoc = IntArray(2)
+                val buttonLoc = tmpLocB
                 button.getLocationInWindow(buttonLoc)
-                button.paint.getTextBounds(buttonText, 0, buttonText.length, inkBounds)
+                cachedInk(button, buttonText)
                 val buttonInkTop = buttonLoc[1] - slotLoc[1] +
-                    button.baseline + inkBounds.top
+                    button.baseline + inkCacheTop
                 bottom = minOf(bottom, (buttonInkTop - slot.dp(1f)).toFloat())
             }
             if (right <= left || bottom <= top) {
@@ -969,8 +979,8 @@ class ReturnSlotController(
     private fun entryTranslationX(rtl: Boolean): Float {
         val barWidth = bar.width
         if (barWidth <= 0) return 0f
-        val barLoc = IntArray(2)
-        val slotLoc = IntArray(2)
+        val barLoc = tmpLocA
+        val slotLoc = tmpLocC
         bar.getLocationInWindow(barLoc)
         slot.getLocationInWindow(slotLoc)
         val button = slot.button
@@ -986,12 +996,26 @@ class ReturnSlotController(
         }
     }
 
+    /** Ink bounds cached by view+text+size into inkCacheTop/Bottom. */
+    private fun cachedInk(view: TextView, text: String) {
+        val sample = if (text.isEmpty()) "0" else text
+        if (inkCacheView === view && inkCacheText == sample &&
+            inkCacheSize == view.textSize
+        ) {
+            return
+        }
+        view.paint.getTextBounds(sample, 0, sample.length, inkBounds)
+        inkCacheView = view
+        inkCacheText = sample
+        inkCacheSize = view.textSize
+        inkCacheTop = inkBounds.top
+        inkCacheBottom = inkBounds.bottom
+    }
+
     /** Glyph ink midpoint relative to the TextView baseline. */
     private fun inkMid(view: TextView): Float {
-        val text = view.text?.toString().orEmpty()
-        val sample = if (text.isEmpty()) "0" else text
-        view.paint.getTextBounds(sample, 0, sample.length, inkBounds)
-        return (inkBounds.top + inkBounds.bottom) / 2f
+        cachedInk(view, view.text?.toString().orEmpty())
+        return (inkCacheTop + inkCacheBottom) / 2f
     }
 
     /** True when the clock still carries exactly our shifted value. */
