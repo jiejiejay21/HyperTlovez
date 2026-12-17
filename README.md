@@ -2,7 +2,7 @@
 
 > 让返回，回到状态栏。
 
-HyperTlovez 是一个面向 HyperOS 的 LSPosed 模块，作用域仅为系统界面（`com.android.systemui`）。当前版本：**1.5.8**。
+HyperTlovez 是一个面向 HyperOS 的 LSPosed 模块，作用域仅为系统界面（`com.android.systemui`）。当前版本：**1.5.10**。
 
 作者：**杰Jay**（主开发者）、**小八**（共同作者）
 

@@ -164,7 +164,7 @@ import kotlin.math.tanh
  */
 class ThreeIslandCenter(private val api: XposedInterface) {
 
-    private data class Pill(val rect: Rect, val key: String?, val state: String)
+    private data class Pill(val rect: Rect, val key: Int, val state: String)
     private data class Snapshot(
         val pills: List<Pill>,
         val group: Rect?,
@@ -245,8 +245,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private val hookedIslandTouchClasses =
         Collections.newSetFromMap(IdentityHashMap<Class<*>, Boolean>())
     @Volatile private var predictiveImpulseUntilMs = 0L
-    private val sideListenedViews =
-        Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+    // 1.5.10: weak keys -- strong IdentityHashMap retained
+    // churned status-bar leaf views forever in SystemUI.
+    private val sideListenedViews: MutableSet<View> =
+        Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private var disabled = false
     private var disabledUntilMs = 0L
     private var failureCount = 0
@@ -280,7 +282,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     @Volatile private var returnProgressDirty = false
     private var lastTargetRefreshMs = 0L
     private var lastWindowCommitMs = 0L
-    private var kgSweptForMode = -1
     // Cached island content views (discovery traversal is the
     // expensive part; pill rect reads on known views are cheap).
     private var discoveredContents: List<View> = emptyList()
@@ -309,6 +310,20 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     // 1.4.9 frame-path caches (zero-alloc hot path).
     private val tmpLoc = IntArray(2)
     private val tmpLoc2 = IntArray(2)
+    // 1.5.9: bar screen position for the right hard cap,
+    // refreshed on geometry frames / width change / 500ms
+    // instead of getLocationOnScreen on every animation frame.
+    private var cachedBarScreenX = 0
+    private var cachedBarWidth = -1
+    private var cachedBarLocMs = 0L
+    // 1.5.9: last privacy-container scan result, returned
+    // as-is while attached (no map/filter list per call).
+    private var cachedPrivacyContainers: List<View> = emptyList()
+    // 1.5.9: signature of the last privacy geometry update;
+    // unchanged island/settings state skips both privacy
+    // updates until the reconcile cadence (events force it).
+    private var lastPrivacyGeometrySig = Int.MIN_VALUE
+    private var lastPrivacyGeometryMs = 0L
     private var cachedRightBounds: RectF? = null
     private var cachedRightBoundsMs = 0L
     private var cachedRightBoundsFor: View? = null
@@ -316,7 +331,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private var lastRootSearchMs = 0L
     private var lastEventMs = 0L
     private var stableFrames = 0
-    private var lastSignature = 0
     private var lastLoggedSignature = 0
 
     // Diagnostic signals from SystemUI island bundles. They trigger
@@ -424,7 +438,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private var lastLockDumpMs = 0L
     private var lastLockDumpSig: String? = null
     private val kgAttachListened: MutableSet<View> =
-        Collections.newSetFromMap(IdentityHashMap<View, Boolean>())
+        Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private var kgManagerRef: WeakReference<Any>? = null
     private var kgFrameRef: WeakReference<ViewGroup>? = null
     private var kgClockRef: WeakReference<View>? = null
@@ -474,12 +488,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private val ccRowRefs = mutableListOf<WeakReference<View>>()
     private val ccHiddenAlphas = WeakHashMap<View, Float>()
     private var lastRegionRect: Rect? = null
-    private var lastRegionAtMs = 0L
     // 1.3.0 diagnostic: merged native island bounds from the last
     // computeTargets(), logged for HyperIsland author feedback.
     private var lastMergedGroup: Rect? = null
     private var lastDataSize: Int? = null
-    private var lastBundleExpanded = false
     // 1.3.1: short geometry hold. Swipe/delete transitions make the
     // counted pill set flicker (n 3->2->1 within ~100ms, device log
     // 2026-12-16 19:21:32) while dataSize/Region still say the
@@ -519,7 +531,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     @Volatile private var lastTouchReleaseMs = 0L
 
     private val methodsCache = HashMap<Class<*>, ContentMethods>()
-    private val dataKeyMethods = HashMap<Class<*>, Method?>()
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -590,7 +601,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                     lastKgSettingsMode = Prefs.privacyLeftMode
                     lastKgSettingsLockHide = Prefs.privacyLockHide
                     lastKgSettingsIcons = Prefs.privacyLeftIcons.copyOf()
-                    kgSweptForMode = -1
                 }
                 // 1.5.2: apply lock-hide/scope to keyguard clones
                 // immediately, not via the frame loop -- on the
@@ -1302,7 +1312,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                     val rect = Rect()
                     if (it.getBounds(rect) && !rect.isEmpty) Rect(rect) else null
                 }
-                lastRegionAtMs = SystemClock.uptimeMillis()
             }
             "action_island_data_changed" -> {
                 val newDataSize = runCatching { bundle.getInt("extra_data_size", -1) }
@@ -1317,20 +1326,27 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 // must not keep pushing the clock (author feedback).
                 if ((lastDataSize ?: 0) < 2) lastRegionRect = null
             }
-            "action_location_changed_for_heads_up" -> {
-                lastBundleExpanded = runCatching {
-                    bundle.getBoolean("extra_is_expand", false)
-                }.getOrDefault(false)
-            }
+            // 1.5.9: heads-up expand flag was stored but never
+            // read (dead state); expanded comes from the pill
+            // snapshot. Action stays in RELEVANT_ACTIONS so the
+            // geometry refresh still fires.
+            "action_location_changed_for_heads_up" -> Unit
         }
         if (action in RELEVANT_ACTIONS) {
             geometryDirty = true
-            schedule("bundle:$action")
-            // The island window/pills may materialise slightly after
-            // the bundle; retry a couple of times (event-driven, not
-            // polling) so a late-created root is still picked up.
-            mainHandler.postDelayed({ schedule("bundle-retry:$action") }, 300)
-            mainHandler.postDelayed({ schedule("bundle-retry2:$action") }, 900)
+            schedule("bundle")
+            // The island window/pills may materialise slightly
+            // after the bundle; retry so a late-created root is
+            // still picked up. 1.5.9: only when we actually lack
+            // a root/snapshot -- width-changed bundles fire
+            // throughout island animations, and unconditionally
+            // posting two delayed wakeups per bundle kept
+            // restarting the frame loop long after settling
+            // (steady SystemUI wakeups + allocations).
+            if (rootRef?.get() == null || cachedSnapshot == null) {
+                mainHandler.postDelayed({ schedule("bundle-retry") }, 300)
+                mainHandler.postDelayed({ schedule("bundle-retry2") }, 900)
+            }
         }
     }
 
@@ -1523,18 +1539,36 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // not group geometry; the Region merge in computeTargets()
         // still covers the real left edge.
         val region = lastRegionRect
-        val sane = if (region != null && (lastDataSize ?: 0) >= 2) {
+        val sane = if (region != null && (lastDataSize ?: 0) >= 2 &&
+            pills.size > 1
+        ) {
             val tolerance = OUTLIER_TOLERANCE_DP * density
-            pills.filter { pill ->
+            // 1.5.9: only allocate the filtered list when an
+            // outlier actually exists (the common case reuses
+            // the pills list as-is).
+            val hasOutlier = pills.any { pill ->
                 val nativeLeft = pill.rect.left - appliedRootOffset
                 val nativeRight = pill.rect.right - appliedRootOffset
-                nativeLeft >= region.left - tolerance &&
-                    nativeRight <= region.right + tolerance
-            }.ifEmpty { pills }
+                nativeLeft < region.left - tolerance ||
+                    nativeRight > region.right + tolerance
+            }
+            if (!hasOutlier) {
+                pills
+            } else {
+                pills.filter { pill ->
+                    val nativeLeft = pill.rect.left - appliedRootOffset
+                    val nativeRight = pill.rect.right - appliedRootOffset
+                    nativeLeft >= region.left - tolerance &&
+                        nativeRight <= region.right + tolerance
+                }.ifEmpty { pills }
+            }
         } else {
             pills
         }
-        val deduped = dedupe(sane, density).sortedBy { it.rect.left }
+        // 1.5.9: in-place sort (dedupe already returns a fresh
+        // mutable list); sortedBy copied it every refresh.
+        val deduped = dedupe(sane, density)
+        if (deduped.size > 1) deduped.sortBy { it.rect.left }
         val group = if (deduped.isEmpty()) null else Rect(
             deduped.minOf { it.rect.left },
             deduped.minOf { it.rect.top },
@@ -1545,7 +1579,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // every frame (stable-frame detection only needs equality).
         var signature = deduped.size * 31 + if (expanded) 1 else 0
         for (pill in deduped) {
-            signature = signature * 31 + (pill.key?.hashCode() ?: 0)
+            signature = signature * 31 + pill.key
             signature = signature * 31 + pill.state.hashCode()
             signature = signature * 31 + pill.rect.left / 4
             signature = signature * 31 + pill.rect.top / 4
@@ -1592,7 +1626,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             rect.top <= MAX_PILL_TOP_DP * density &&
             rect.bottom <= MAX_PILL_BOTTOM_DP * density
 
-    private fun dedupe(pills: List<Pill>, density: Float): List<Pill> {
+    private fun dedupe(pills: List<Pill>, density: Float): MutableList<Pill> {
         // Geometric dedupe only. Key-based dedupe was removed in
         // 1.1.1: the third pill may reuse a native island key, which
         // collapsed the count below the trigger threshold.
@@ -1644,7 +1678,9 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // 1.5.0: island key was only signature fodder; identity
         // hash serves the same purpose without two reflective
         // invokes (getCurrentIslandData + getKey) per pill.
-        val key = System.identityHashCode(content).toString()
+        // 1.5.9: keep it an Int -- toString() allocated per pill
+        // on every geometry refresh for no reader.
+        val key = System.identityHashCode(content)
         val background = runCatching {
             methods.getBackgroundView?.invoke(content) as? View
         }.getOrNull()
@@ -1665,18 +1701,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private fun bestBounds(view: View, density: Float): Rect? {
         if (!view.isShown || view.width <= 0 || view.height <= 0) return null
         val displayWidth = view.resources.displayMetrics.widthPixels
-        val actual = actualRectCandidates(view)
-            .filter {
-                it.width() >= MIN_PILL_WIDTH_DP * density &&
-                    it.width() <= displayWidth * 0.92f &&
-                    it.height() >= MIN_PILL_HEIGHT_DP * density &&
-                    it.height() <= EXPANDED_MIN_HEIGHT_DP * density &&
-                    it.top <= MAX_PILL_TOP_DP * density &&
-                    it.bottom <= MAX_PILL_BOTTOM_DP * density &&
-                    it.left >= -displayWidth * 0.1f &&
-                    it.right <= displayWidth * 1.1f
-            }
-            .minByOrNull { area(it) }
+        val actual = bestActualRect(view, density)
         if (actual != null) return actual
         val visible = Rect()
         val hasVisible = view.getGlobalVisibleRect(visible) &&
@@ -1696,10 +1721,15 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         return Rect(primary)
     }
 
-    private fun actualRectCandidates(view: View): List<Rect> {
-        // 1.5.0: same two interpretations (right/bottom vs
-        // width/height, raw + matrix-mapped) without allocating
-        // Matrix/RectF/list entries per pill per refresh.
+    /**
+     * 1.5.9: same two interpretations (right/bottom vs
+     * width/height, raw + matrix-mapped) as the old candidate
+     * list, but evaluated inline: no ArrayList and no Rect
+     * allocations except the single winning rect. Geometry
+     * refresh runs every 32-64ms while the loop is alive, so
+     * per-pill list churn was steady GC pressure in SystemUI.
+     */
+    private fun bestActualRect(view: View, density: Float): Rect? {
         val methods = actualRectMethodsCache.getOrPut(view.javaClass) {
             fun m(name: String) = runCatching {
                 view.javaClass.getMethod(name)
@@ -1712,30 +1742,48 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         fun call(method: Method?): Int? = runCatching {
             (method?.invoke(view) as? Number)?.toInt()
         }.getOrNull()
-        val left = call(methods.left) ?: return emptyList()
-        val top = call(methods.top) ?: return emptyList()
-        val width = call(methods.width) ?: return emptyList()
-        val height = call(methods.height) ?: return emptyList()
+        val left = call(methods.left) ?: return null
+        val top = call(methods.top) ?: return null
+        val width = call(methods.width) ?: return null
+        val height = call(methods.height) ?: return null
+        val displayWidth = view.resources.displayMetrics.widthPixels
         tmpMatrix.reset()
         runCatching { view.transformMatrixToGlobal(tmpMatrix) }
-        val result = ArrayList<Rect>(4)
+        var best: Rect? = null
+        var bestArea = Long.MAX_VALUE
         for (pass in 0..1) {
             val rLeft = left.toFloat()
             val rTop = top.toFloat()
             val rRight = if (pass == 0) (left + width).toFloat() else width.toFloat()
             val rBottom = if (pass == 0) (top + height).toFloat() else height.toFloat()
-            tmpRectF.set(rLeft, rTop, rRight, rBottom)
-            tmpMatrix.mapRect(tmpRectF)
-            result.add(Rect(
-                tmpRectF.left.roundToInt(), tmpRectF.top.roundToInt(),
-                tmpRectF.right.roundToInt(), tmpRectF.bottom.roundToInt(),
-            ))
-            result.add(Rect(
-                rLeft.roundToInt(), rTop.roundToInt(),
-                rRight.roundToInt(), rBottom.roundToInt(),
-            ))
+            for (mapped in 0..1) {
+                tmpRectF.set(rLeft, rTop, rRight, rBottom)
+                if (mapped == 0) tmpMatrix.mapRect(tmpRectF)
+                val l = tmpRectF.left.roundToInt()
+                val t = tmpRectF.top.roundToInt()
+                val r = tmpRectF.right.roundToInt()
+                val b = tmpRectF.bottom.roundToInt()
+                val w = r - l
+                val h = b - t
+                if (w < MIN_PILL_WIDTH_DP * density ||
+                    w > displayWidth * 0.92f ||
+                    h < MIN_PILL_HEIGHT_DP * density ||
+                    h > EXPANDED_MIN_HEIGHT_DP * density ||
+                    t > MAX_PILL_TOP_DP * density ||
+                    b > MAX_PILL_BOTTOM_DP * density ||
+                    l < -displayWidth * 0.1f ||
+                    r > displayWidth * 1.1f
+                ) {
+                    continue
+                }
+                val area = w.toLong() * h.toLong()
+                if (area < bestArea) {
+                    bestArea = area
+                    best = Rect(l, t, r, b)
+                }
+            }
         }
-        return result
+        return best
     }
 
     // ------------------------------------------------------------ animation
@@ -1799,9 +1847,18 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             } else {
                 GEOMETRY_REFRESH_MS
             }
-        val needGeometry = !touchHeld && (geometryDirty ||
-            leftReconcileDirty || cachedSnapshot == null ||
-            nowMs - lastGeometryMs >= geometryIntervalMs)
+        // 1.5.10: dirty events (bundle/icon/slider) no longer
+        // bypass the throttle entirely -- during island width
+        // animation bundles arrive per frame and geometry ran
+        // at 60-120Hz. Dirty means "as soon as the 32ms floor
+        // allows"; keepRunning below holds the loop until it runs.
+        val needGeometry = !touchHeld && (cachedSnapshot == null ||
+            nowMs - lastGeometryMs >=
+            if (geometryDirty || leftReconcileDirty) {
+                GEOMETRY_REFRESH_FAST_MS
+            } else {
+                geometryIntervalMs
+            })
         var root = rootRef?.get()
         if (needGeometry) {
             geometryDirty = false
@@ -1836,10 +1893,42 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 cachedRightBoundsMs = 0L
             }
             cachedSnapshot = snapshot
-            runCatching { updatePrivacyLeftMove() }
-                .onFailure { Log.w(Prefs.TAG, "privacy left move update failed", it) }
-            runCatching { updatePrivacyHide(snapshot) }
-                .onFailure { Log.w(Prefs.TAG, "privacy hide update failed", it) }
+            // 1.5.9: privacy left-move/hide only depend on the
+            // island signature + privacy settings + icon events
+            // (which set leftReconcileDirty). While the island
+            // animates, geometry refreshes every 32-64ms but
+            // the privacy state is unchanged -- re-running both
+            // updates (container scans, gate checks, list
+            // building) each time was pure SystemUI tax. Skip
+            // until the 1.2s reconcile cadence; any signature
+            // or settings change, or an icon/settings event,
+            // runs them immediately. Fade timing is unchanged:
+            // island appear/disappear changes the signature.
+            // 1.5.10: coarse state only -- snapshot.signature
+            // contains pill rects, so it changed every geometry
+            // frame while the island animated and defeated the
+            // skip above. Privacy depends on presence/count/
+            // expanded, never on exact coordinates.
+            var privacySig = (snapshot?.pills?.size ?: 0) * 31 +
+                if (snapshot?.expanded == true) 1 else 0
+            privacySig = privacySig * 31 + Prefs.privacyLeftMode
+            privacySig = privacySig * 31 +
+                (if (Prefs.privacyLockHide) 1 else 0)
+            privacySig = privacySig * 31 +
+                (if (Prefs.hidePrivacyWithIsland) 1 else 0)
+            privacySig = privacySig * 31 +
+                (if (Prefs.privacyHideStatusBarOnly) 1 else 0)
+            if (leftReconcileDirty ||
+                privacySig != lastPrivacyGeometrySig ||
+                nowMs - lastPrivacyGeometryMs >= LEFT_MOVE_RECONCILE_MS
+            ) {
+                lastPrivacyGeometrySig = privacySig
+                lastPrivacyGeometryMs = nowMs
+                runCatching { updatePrivacyLeftMove() }
+                    .onFailure { Log.w(Prefs.TAG, "privacy left move update failed", it) }
+                runCatching { updatePrivacyHide(snapshot) }
+                    .onFailure { Log.w(Prefs.TAG, "privacy hide update failed", it) }
+            }
             val targets = computeTargets(root, snapshot)
             cachedTargetRoot = targets.root
             cachedTargetClock = targets.clock
@@ -1942,11 +2031,21 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         cachedRightBounds?.let { bounds ->
             val bar = barRef?.get()
             if (bar != null && bar.width > 0) {
-                bar.getLocationOnScreen(tmpLoc)
-                val density = bar.resources.displayMetrics.density
+                // 1.5.9: cached bar position (see field comment);
+                // the cap math itself is unchanged.
+                if (needGeometry || bar.width != cachedBarWidth ||
+                    nowMs - cachedBarLocMs >= 500L
+                ) {
+                    bar.getLocationOnScreen(tmpLoc)
+                    cachedBarScreenX = tmpLoc[0]
+                    cachedBarWidth = bar.width
+                    cachedBarLocMs = nowMs
+                }
+                val density = if (cachedDensity > 0f) cachedDensity
+                    else bar.resources.displayMetrics.density
                 val minMargin = CLOCK_MIN_MARGIN_DP * density
-                val maxRight = tmpLoc[0] + bar.width - minMargin - bounds.right
-                val minRight = tmpLoc[0] + minMargin - bounds.left
+                val maxRight = cachedBarScreenX + bar.width - minMargin - bounds.right
+                val minRight = cachedBarScreenX + minMargin - bounds.left
                 if (newRight > maxRight) {
                     newRight = maxRight
                     if (baseRightOffset > maxRight - predictiveOffsetPx) {
@@ -1976,7 +2075,11 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             appliedClockOffset = 0f; baseClockOffset = 0f
         }
         syncLeftMoveTranslation()
-        syncCloneTint()
+        // 1.5.9: no per-frame clone tint. HyperTweak's left
+        // move does zero per-frame work (event sync + 1.5s
+        // ticker); inversion reaches our clones via the dark
+        // receiver, the clock setTextColor hook, and the 1.2s
+        // reconcile -- all event-driven.
         val right = rightRef?.get()
         if (right != null) {
             applyRightOffset(right, newRight)
@@ -2013,6 +2116,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         if (settled) stableFrames++ else stableFrames = 0
         val loopAgeMs = if (loopStartMs == 0L) 0L else nowMs - loopStartMs
         val keepRunning = predictiveActive || geometryDirty ||
+            leftReconcileDirty ||
             !settled || stableFrames < STABLE_FRAMES
         if (keepRunning && loopAgeMs < MAX_LOOP_MS) {
             framePosted = true
@@ -2964,6 +3068,12 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         )
         hook(method) { chain ->
             val result = chain.proceed()
+            // 1.5.10: fast gate -- this hook is on every
+            // setVisibility in SystemUI; skip class-name work
+            // when neither left-move nor lock-hide is active.
+            if (!Prefs.privacyLeftMove && !Prefs.privacyLockHide) {
+                return@hook result
+            }
             val view = chain.thisObject as? View
             val name = view?.javaClass?.name
             if (name == KEYGUARD_VIEW_CLASS ||
@@ -3114,7 +3224,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // no reflective slot reads, no allocations. Animation
         // components (centering/predictive/return) untouched.
         val frameNowMs = SystemClock.uptimeMillis()
-        if (leftMoveLogged && !leftReconcileDirty &&
+        if (lastLeftMoveReconcileMs != 0L && !leftReconcileDirty &&
             frameNowMs - lastLeftMoveReconcileMs < LEFT_MOVE_RECONCILE_MS
         ) {
             syncLeftMoveTranslation()
@@ -3134,6 +3244,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             ) {
                 teardownLeftMove()
             }
+            lastLeftMoveReconcileMs = frameNowMs
             if (!leftMoveYieldLogged) {
                 leftMoveYieldLogged = true
                 Log.i(
@@ -4133,7 +4244,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         val right = kgRightRef?.get() ?: return
         if (!frame.isAttachedToWindow) return
         val nowMs = SystemClock.uptimeMillis()
-        if (kgLogged && !leftReconcileDirty &&
+        if (lastKgReconcileMs != 0L && !leftReconcileDirty &&
             nowMs - lastKgReconcileMs < LEFT_MOVE_RECONCILE_MS
         ) {
             return
@@ -4291,7 +4402,14 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             }
         }
         if (containers.isNotEmpty()) {
-            for (container in containers) attachPrivacyGuard(container)
+            // 1.5.9: pre-draw guard only while actually hiding.
+            // It was attached permanently, so every status-bar
+            // draw paid a callback even with icons shown.
+            if (hide) {
+                for (container in containers) attachPrivacyGuard(container)
+            } else if (privacyGuardListeners.isNotEmpty()) {
+                detachPrivacyGuards()
+            }
             if (hide) {
                 privacyAnimatedAlpha = min(
                     privacyAnimatedAlpha,
@@ -4349,11 +4467,15 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private fun findPrivacyContainers(): List<View> {
         // 1.4.6: reuse attached cached containers; full tag scan
         // at most every 500ms instead of every frame.
-        val cached = privacyContainerRefs.mapNotNull { it.get() }
-            .filter { it.isAttachedToWindow }
+        // 1.5.9: the cached list is returned as-is -- the old
+        // mapNotNull+filter rebuilt two lists on every call,
+        // and this is called from both privacy updates and the
+        // keyguard gate on the geometry path.
         val nowMs = SystemClock.uptimeMillis()
+        val cached = cachedPrivacyContainers
         if (cached.isNotEmpty() &&
-            nowMs - lastPrivacyScanMs < PRIVACY_SCAN_MS
+            nowMs - lastPrivacyScanMs < PRIVACY_SCAN_MS &&
+            cached.all { it.isAttachedToWindow }
         ) {
             return cached
         }
@@ -4370,7 +4492,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         lastPrivacyScanMs = nowMs
         val bar = barRef?.get() ?: return cached
         val found = mutableListOf<View>()
-        for (tag in listOf(LEFT_CONTAINER_TAG, OWN_LEFT_CONTAINER_TAG)) {
+        // Two fixed tags, unrolled (no listOf allocation).
+        for (pass in 0..1) {
+            val tag = if (pass == 0) LEFT_CONTAINER_TAG
+                else OWN_LEFT_CONTAINER_TAG
             // Fast path: sibling of the clock in the left container.
             var hit: View? = null
             val clockParent = clockRef?.get()?.parent as? ViewGroup
@@ -4383,6 +4508,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             if (hit == null) hit = findByTag(bar, tag, 0)
             if (hit != null && found.none { it === hit }) found.add(hit)
         }
+        cachedPrivacyContainers = found
         return found
     }
 
@@ -4665,16 +4791,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         private const val LEFT_CONTAINER_TAG = "hypertweak_left_container"
         // 1.4.5 our own left-move container (see updatePrivacyLeftMove).
         private const val OWN_LEFT_CONTAINER_TAG = "hypertlovez_left_container"
-        // Native slots we left-move, in display order. Same icon
-        // family the user asked for (zen/alarm/mute/...); signal,
-        // Wi-Fi, battery and the camera/mic privacy dots are never
-        // moved. hypertweak_rotation_lock is HyperTweak's own
-        // synthetic slot and is deliberately excluded.
-        private val LEFT_MOVE_SLOTS = listOf(
-            "zen", "mute", "volume", "alarm_clock", "location", "gps",
-            "hotspot", "bluetooth", "nfc", "vpn", "airplane", "headset",
-            "wireless_headset",
-        )
         private const val PRIVACY_FADE_MS = 200L
         private val CC_ROW_CLASSES = listOf(
             "com.android.systemui.controlcenter.phone.widget.ControlCenterStatusBarIcon",

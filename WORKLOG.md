@@ -1775,3 +1775,44 @@ Snapshot snapshots/HyperTlovez-1.5.8-source-2026-12-17.tar.gz
 (41 files, clean, no keystore/password).
 Pending device: About sponsor card opens dialog, code fully
 visible, long-press/button saves to gallery and scans in WeChat.
+
+## 1.5.9 (2026-12-17) smoothness/power/occupancy audit vs HyperTweak
+User: very laggy, suspects memory/code fighting; then: HT
+left-move + our module was smooth, lag came with our own
+privacy left-move. Log zip has zero module lines (diag off),
+so evidence is code audit + HT LeftContainerHooker compare:
+HT = event sync (onIconAdded/onSetIcon/onRemoveIcon) + 1.5s
+ticker reconcile, zero per-frame work, no alpha lock, no tint
+sync, no preDraw guard. Ours added on top of geometry-coupled
+privacy updates every 32-64ms while the loop lived, per-frame
+clone tint, permanent preDraw guard, unconditional double
+delayed bundle retries restarting the loop after settle,
+per-pill allocations (key toString, candidate Rect list,
+filter/sortedBy copies, container map/filter lists), per-frame
+getLocationOnScreen in the right hard cap.
+Cuts (ThreeIslandCenter + version only): privacy update
+signature gate (skip while island/settings unchanged, 1.2s
+cadence, events force); per-frame tint removed (dark
+receiver + clock colour hook + reconcile); preDraw guard
+attached only while hiding; bundle retries only when root/
+snapshot missing; allocation cuts (Int pill key, inline
+bestActualRect, cached container list returned as-is, no
+filter without outliers, in-place sort); cached bar screen X
+for right cap; dead code removed (dataKeyMethods,
+LEFT_MOVE_SLOTS, lastSignature, kgSweptForMode, lastRegionAtMs,
+lastBundleExpanded). Springs/rebound/margins/lock gate/
+inversion/alarm-hide unchanged. Kept after audit: dual
+setTextColor hooks (different consumers, identity fast path),
+global setAlpha/setVisibility hooks (volatile/class-name fast
+path), alpha lock + guard while hiding (island-hide feature
+HT lacks), liquid-glass backdrop (settings only, dirty-gated).
+Build assembleRelease --offline SUCCESS 2m43s (build-1.5.9.log,
+lintVital pass; first attempt failed on dedupe sortBy type,
+fixed return type). APK 2,789,013 bytes SHA256
+b5f58e15b1783bdec0c167da1f2d449d793b6c53c80f72b4121c0d0cf40d22e9,
+cert 298487d9... identical to 1.5.8, zipalign OK, xposed trio,
+aapt2 1.5.9/61 minSdk34 targetSdk37.
+Pending device: overall smoothness/power vs 1.5.8, island
+swipe/three-island/predictive feel unchanged, privacy icons
+follow clock + inversion, island hide fade no flash, margins
+live, lockscreen/AOD clean, alarm stays hidden.

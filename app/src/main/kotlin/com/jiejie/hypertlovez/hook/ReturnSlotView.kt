@@ -128,7 +128,12 @@ class ReturnSlotView(context: Context) : FrameLayout(context) {
         onError: (Throwable) -> Unit,
     ) {
         val target = if (show) 1f else 0f
-        animator?.cancel()
+        // 1.5.10: null first -- cancel() synchronously fires
+        // onAnimationEnd, and the identity guard would pass and
+        // jump progress to the OLD target before reversing.
+        val oldAnimator = animator
+        animator = null
+        oldAnimator?.cancel()
         if (progress == target || !ValueAnimator.areAnimatorsEnabled()) {
             runCatching { setProgress(target, onProgress) }.onFailure(onError)
             return
@@ -161,8 +166,9 @@ class ReturnSlotView(context: Context) : FrameLayout(context) {
     }
 
     fun jumpTo(show: Boolean, onProgress: (Float) -> Unit) {
-        animator?.cancel()
+        val oldAnimator = animator
         animator = null
+        oldAnimator?.cancel()
         setProgress(if (show) 1f else 0f, onProgress)
     }
 
@@ -176,8 +182,9 @@ class ReturnSlotView(context: Context) : FrameLayout(context) {
     }
 
     fun cancelAnimation() {
-        animator?.cancel()
+        val oldAnimator = animator
         animator = null
+        oldAnimator?.cancel()
     }
 
     /**
@@ -356,8 +363,13 @@ class ReturnButton(context: Context) : TextView(context) {
             val label = text?.toString().orEmpty()
             if (label.isNotEmpty()) {
                 val chromePx = entrySizePx * ARROW_RATIO + dp(4f) + paddingLeft + paddingRight
+                // 1.5.10: restore paint size after measuring --
+                // leaving the unshrunk size in the paint made
+                // glyphs draw larger than the shrunk layout.
+                val savedPaintSize = paint.textSize
                 paint.textSize = entrySizePx
                 val textPx = paint.measureText(label)
+                paint.textSize = savedPaintSize
                 val availPx = (capPx - chromePx).coerceAtLeast(1f)
                 if (textPx > availPx) {
                     entrySizePx = (entrySizePx * availPx / textPx)
@@ -643,14 +655,40 @@ class ReturnSlotController(
     // detach callback must not tear the controller down for that.
     private var reanchoring = false
 
+    private var preDrawObserver: android.view.ViewTreeObserver? = null
     private val attachListener = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(v: View) = Unit
+        override fun onViewAttachedToWindow(v: View) {
+            // 1.5.10: register on the window observer and keep
+            // the reference so detach can unregister from the
+            // same observer (the old code never unregistered;
+            // the listener outlived the controller on the
+            // window observer and kept syncing every frame).
+            val observer = v.viewTreeObserver
+            if (preDrawObserver !== observer) {
+                preDrawObserver?.let {
+                    if (it.isAlive) {
+                        it.removeOnPreDrawListener(preDrawListener)
+                    }
+                }
+                preDrawObserver = observer
+                observer.addOnPreDrawListener(preDrawListener)
+            }
+        }
 
         override fun onViewDetachedFromWindow(v: View) {
             if (reanchoring) return
+            showing = false
+            preDrawObserver?.let {
+                if (it.isAlive) {
+                    it.removeOnPreDrawListener(preDrawListener)
+                }
+            }
+            preDrawObserver = null
+            slot.removeOnAttachStateChangeListener(this)
             slot.cancelAnimation()
             restoreClock()
             notifyProgressChanged(force = true)
+            onProgressChanged = null
             onDetached(this@ReturnSlotController)
         }
     }
@@ -667,11 +705,16 @@ class ReturnSlotController(
     private val tmpLocA = IntArray(2)
     private val tmpLocB = IntArray(2)
     private val tmpLocC = IntArray(2)
-    private var inkCacheView: TextView? = null
-    private var inkCacheText: String? = null
-    private var inkCacheSize = -1f
-    private var inkCacheTop = 0
-    private var inkCacheBottom = 0
+    // 1.5.10: two ink-cache slots (clock + button). The old
+    // single slot alternated clock/button every syncFrame and
+    // never hit, re-measuring glyph bounds 4x per frame.
+    private val inkCacheViews = arrayOfNulls<TextView>(2)
+    private val inkCacheTexts = arrayOfNulls<String>(2)
+    private val inkCacheSizes = floatArrayOf(-1f, -1f)
+    private val inkCacheTops = IntArray(2)
+    private val inkCacheBottoms = IntArray(2)
+    private var inkCacheNext = 0
+    private val tmpInk = IntArray(2)
     private val preDrawListener = android.view.ViewTreeObserver.OnPreDrawListener {
         if (!preDrawSyncing && !failed &&
             (showing || slot.progress > 0f || shiftApplied)
@@ -687,7 +730,10 @@ class ReturnSlotController(
     }
 
     init {
-        slot.viewTreeObserver.addOnPreDrawListener(preDrawListener)
+        if (slot.isAttachedToWindow) {
+            preDrawObserver = slot.viewTreeObserver
+            preDrawObserver?.addOnPreDrawListener(preDrawListener)
+        }
         slot.button.touchForwardTarget = bar
         slot.button.setOnClickListener {
             runCatching { onClick() }
@@ -897,9 +943,9 @@ class ReturnSlotController(
             }
             val slotLoc = tmpLocC
             slot.getLocationInWindow(slotLoc)
-            cachedInk(clock, text)
-            val clockInkTop = inkCacheTop
-            val clockInkBottom = inkCacheBottom
+            inkTopBottom(clock, text, tmpInk)
+            val clockInkTop = tmpInk[0]
+            val clockInkBottom = tmpInk[1]
             var lineLeft = Float.MAX_VALUE
             var lineRight = -Float.MAX_VALUE
             var firstBaseline = clock.baseline.toFloat()
@@ -930,9 +976,9 @@ class ReturnSlotController(
             if (buttonText.isNotEmpty()) {
                 val buttonLoc = tmpLocB
                 button.getLocationInWindow(buttonLoc)
-                cachedInk(button, buttonText)
+                inkTopBottom(button, buttonText, tmpInk)
                 val buttonInkTop = buttonLoc[1] - slotLoc[1] +
-                    button.baseline + inkCacheTop
+                    button.baseline + tmpInk[0]
                 bottom = minOf(bottom, (buttonInkTop - slot.dp(1f)).toFloat())
             }
             if (right <= left || bottom <= top) {
@@ -996,26 +1042,35 @@ class ReturnSlotController(
         }
     }
 
-    /** Ink bounds cached by view+text+size into inkCacheTop/Bottom. */
-    private fun cachedInk(view: TextView, text: String) {
+    /** Ink top/bottom into [out] (dual-slot cache, see above). */
+    private fun inkTopBottom(view: TextView, text: String, out: IntArray) {
         val sample = if (text.isEmpty()) "0" else text
-        if (inkCacheView === view && inkCacheText == sample &&
-            inkCacheSize == view.textSize
-        ) {
-            return
+        for (i in 0..1) {
+            if (inkCacheViews[i] === view &&
+                inkCacheTexts[i] == sample &&
+                inkCacheSizes[i] == view.textSize
+            ) {
+                out[0] = inkCacheTops[i]
+                out[1] = inkCacheBottoms[i]
+                return
+            }
         }
         view.paint.getTextBounds(sample, 0, sample.length, inkBounds)
-        inkCacheView = view
-        inkCacheText = sample
-        inkCacheSize = view.textSize
-        inkCacheTop = inkBounds.top
-        inkCacheBottom = inkBounds.bottom
+        val slotIndex = inkCacheNext
+        inkCacheNext = 1 - inkCacheNext
+        inkCacheViews[slotIndex] = view
+        inkCacheTexts[slotIndex] = sample
+        inkCacheSizes[slotIndex] = view.textSize
+        inkCacheTops[slotIndex] = inkBounds.top
+        inkCacheBottoms[slotIndex] = inkBounds.bottom
+        out[0] = inkBounds.top
+        out[1] = inkBounds.bottom
     }
 
     /** Glyph ink midpoint relative to the TextView baseline. */
     private fun inkMid(view: TextView): Float {
-        cachedInk(view, view.text?.toString().orEmpty())
-        return (inkCacheTop + inkCacheBottom) / 2f
+        inkTopBottom(view, view.text?.toString().orEmpty(), tmpInk)
+        return (tmpInk[0] + tmpInk[1]) / 2f
     }
 
     /** True when the clock still carries exactly our shifted value. */

@@ -29,6 +29,9 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.Gravity
@@ -770,6 +773,44 @@ class MainActivity : Activity() {
             curPredictive, curPredictiveStrength,
             curMarginLeft, curMarginRight,
         )
+
+    // 1.5.10: slider ticks used to run the full 71-put save
+    // (local + remote apply + summary refresh) every tick.
+    // Coalesce to at most one save per 100ms (leading +
+    // trailing); preview/value text stay instant, switches
+    // still save immediately via saveCurrent().
+    private val saveHandler = Handler(Looper.getMainLooper())
+    private var lastSaveMs = 0L
+    private var pendingSave = false
+    private val pendingSaveRunnable = Runnable {
+        pendingSave = false
+        lastSaveMs = SystemClock.uptimeMillis()
+        saveCurrent()
+    }
+
+    private fun saveCurrentThrottled() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSaveMs >= 100L) {
+            saveHandler.removeCallbacks(pendingSaveRunnable)
+            pendingSave = false
+            lastSaveMs = now
+            saveCurrent()
+        } else if (!pendingSave) {
+            pendingSave = true
+            saveHandler.postDelayed(
+                pendingSaveRunnable, 100L - (now - lastSaveMs),
+            )
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (pendingSave) {
+            saveHandler.removeCallbacks(pendingSaveRunnable)
+            pendingSave = false
+            saveCurrent()
+        }
+    }
 
     private fun offsetText(offset: Int): String = when {
         offset == 0 -> "0 dp · 默认"
@@ -2748,13 +2789,13 @@ class MainActivity : Activity() {
             curSize = value
             sizeValue.text = sizeText(value)
             preview.sizePercent = value
-            if (fromUser && !applyingRemote) saveCurrent()
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
         }
         offsetSlider.onValueChange = { value, fromUser ->
             curOffset = value
             offsetValue.text = offsetText(value)
             preview.offsetDp = value
-            if (fromUser && !applyingRemote) saveCurrent()
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
         }
         fullLabelSwitch.onCheckedChange = { checked ->
             curShowFullLabel = checked
@@ -2798,7 +2839,7 @@ class MainActivity : Activity() {
             curPrivacyLeftMargin = value
             privacyLeftMarginValue.text = privacyLeftMarginText(value)
             preview.setPrivacyLeftMove(curPrivacyLeftMove, value, animate = false)
-            if (fromUser && !applyingRemote) saveCurrent()
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
         }
         predictiveSwitch.onCheckedChange = { checked ->
             curPredictive = checked
@@ -2813,27 +2854,27 @@ class MainActivity : Activity() {
             predictiveValue.text = predictiveText(value)
             if (fromUser) {
                 preview.setPredictive(curPredictive, value, animate = true)
-                if (!applyingRemote) saveCurrent()
+                if (!applyingRemote) saveCurrentThrottled()
             }
         }
         marginLeftSlider.onValueChange = { value, fromUser ->
             curMarginLeft[curMarginState] = value
             marginLeftValue.text = marginText(value, curMarginState)
             preview.sideMarginLeftDp = value
-            if (fromUser && !applyingRemote) saveCurrent()
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
         }
         marginRightSlider.onValueChange = { value, fromUser ->
             curMarginRight[curMarginState] = value
             marginRightValue.text = marginText(value, curMarginState)
             preview.sideMarginRightDp = value
-            if (fromUser && !applyingRemote) saveCurrent()
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
         }
         hapticSlider.onValueChange = { value, fromUser ->
             curHapticStrength = value
             hapticValue.text = hapticText(value)
             // Fires only on an actual档 change; trial the new strength.
             if (fromUser && curHapticEnabled) Haptics.tap(this, value)
-            if (fromUser && !applyingRemote) saveCurrent()
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
         }
         hideLauncherSwitch.setChecked(curHideLauncherIcon, animate = false)
         hideLauncherSwitch.onCheckedChange = { checked ->
