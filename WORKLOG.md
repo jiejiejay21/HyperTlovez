@@ -1816,3 +1816,291 @@ Pending device: overall smoothness/power vs 1.5.8, island
 swipe/three-island/predictive feel unchanged, privacy icons
 follow clock + inversion, island hide fade no flash, margins
 live, lockscreen/AOD clean, alarm stays hidden.
+
+## 1.5.10 (2026-12-17) second thorough audit
+Three parallel read-only audits (ThreeIslandCenter /
+ReturnSlotView+StatusBarReturn / Prefs+MainActivity+entry).
+Substantive fixes: geometry dirty no longer bypasses 32ms
+floor (bundle/icon/slider events during island animation ran
+geometry per frame; keepRunning holds loop incl.
+leftReconcileDirty); privacy signature coarse (count/expanded,
+was pill rects defeating 1.5.9 skip gate); sideListenedViews/
+kgAttachListened weak keys (strong IdentityHashMap leaked
+churned views); empty-clone/yield reconcile throttled by
+timestamp (logged gate never throttled); setVisibility hook
+fast gate; return entry: paint textSize restored after
+full-name measure, animator nulled before cancel (sync
+onAnimationEnd jumped to old target on reversal), detach
+unregisters PreDraw/Attach + resets showing (listener lived
+on window observer, per-frame sync + leak), dual ink cache
+(single slot clock/button alternation never hit); settings
+slider save coalesced 100ms leading+trailing + onPause flush
+(was 71 puts + 2 apply + summary refresh per tick).
+Springs/rebound/predictive/margins/lock gate/inversion/
+alarm-hide/tap area/themes unchanged.
+Build assembleRelease --offline SUCCESS 2m55s
+(build-1.5.10.log). APK 2,791,129 bytes SHA256
+246c5f82f4a9ee2861229b1e48f2ca59139c36e951750649a38c93b4a62b5482,
+cert 298487d9... identical to 1.5.9, zipalign OK, xposed trio,
+aapt2 1.5.10/62 minSdk34 targetSdk37.
+Pending device: smoothness/power vs 1.5.9, island swipe/
+three-island/predictive feel, return entry reversal + full
+name, privacy follow/inversion/fade, margins live (slider
+save coalesced), lockscreen/AOD clean, alarm hidden.
+
+## 1.5.11 (2026-12-20) privacy icons lift with clock
+User: return entry squeezes clock up but left-moved privacy
+icons stayed at rest height, looked detached; iOS lifts
+clock + privacy icons as one unit. Fix: both main-bar
+left-move containers (own clone container + HyperTweak
+tagged container) get translationY = -CLOCK_SHIFT_DP(7) *
+density * clockLiftProgress, written in the progress
+callback call stack right after syncFrame wrote the clock
+(same frame, no choreographer lag), re-asserted at existing
+frame/reconcile sync points. clockLiftProgress = progress
+only while shiftApplied (detach/fail restore clock with
+progress frozen; fail now notifies). HyperTweak
+LeftContainerHooker never writes translation (source
+checked), so no reconcile fight. Keyguard clone container
+and CC rows untouched (scan is main-bar only); island-hide
+alpha, margins, springs, predictive, lock gate unchanged.
+Teardown/fail-open reset translationY=0.
+Build assembleRelease --offline SUCCESS 2m59s
+(build-1.5.11.log). APK 2,791,789 bytes SHA256
+83d7c4d9ec55da04a15e1df9668edd8f72d4ec4715973802624fa0814cc1c3ac,
+cert 298487d9... identical to 1.5.10, zipalign OK, xposed
+trio, aapt2 1.5.11/63 minSdk34 targetSdk37. Snapshot
+snapshots/HyperTlovez-1.5.11-source-2026-12-20.tar.gz
+(no keystore). Not published.
+Pending device: entry show/hide icons rise/fall in sync
+with clock no lag/jump (own + HyperTweak container),
+lockscreen/AOD clean, inversion, margin slider live,
+island hide fade, three-island/predictive, smoothness.
+
+## 1.5.12 (64) 2026-12-20
+Bug: island hide/show privacy icons only flipped on notification;
+clock/battery trembling. Root: 1.5.9 privacy signature gate swallowed
+debounce second call (pending never adopted); anim_state_changed action
+not in RELEVANT_ACTIONS (log 23x); leftReconcileDirty leaked on early
+returns holding frame loop at 32ms geometry forever. Fixes: pending
+gate pass, sig fallback bit, debounce/hold/retry handlers carry
+geometryDirty, anim_state action added, dirty capture+clear at entry.
+Build assembleRelease offline SUCCESS 3m. Not published. Device pending.
+
+## 1.5.13 (65) 2026-12-20 lag/shade/power
+Device log: six MIUIScout main-thread warnings 2.5-5.0s, all
+slotOf via collectKgLeftIcons -- HashMap.getOrPut recomputed
+null-cached reflective getSlot walk per non-icon class per
+keyguard sweep. Fixes: explicit null cache; forced sweep 250ms
+floor + trailing; anim_state coalesced trailing 120ms (was
+immediate dirty doubling geometry to 32ms floor); pending
+privacy gate only on elapsed adoption; hold/bundle-retry
+wakeup coalescing; sub-1.5px target step refusal; shade window
+visibility freeze: no geometry/baseline adoption while shade
+showing, one refresh on close (clock lands on margin, right
+margin untouched -- no 1.5.4 absolute baseline). Idle: frame
+loop stops when settled, no timers/receivers/polling; delayed
+wakeups all one-shot coalesced. Build SUCCESS 2m33s
+(build-1.5.13.log). Not published. Device pending.
+
+## 1.5.14 (66) 2026-12-20 strict island centering
+Device: 1.5.13 confirmed very smooth. User: dual/triple island
+group looks off-centre, left (clock) side wider than right.
+Frame measure (1156px bar, centre 578): triple group
+274-948 centre 611 (+33px, left gap 274 vs right 208);
+dual big+right 321-917 centre 619 (+41); single long
+352-803 centre 577.5 (centred). Group left edge pinned at
+274 across states = minFinalLeft clamp (clock min margin +
+clock width + gap + capped 32dp left margin) binding:
+desired left 241 pushed to 274. Margins participated in
+island centre. Fix (ThreeIslandCenter only): strict screen
+centering -- remove clock-width/margin/right-icon-limit
+terms from group bounds both LTR/RTL; only bar edges and
+return entry bound the group. Margins still position clock/
+right content, which squeeze against final island edges.
+No frame/wakeup path change. Build SUCCESS 2m55s
+(build-1.5.14.log), aapt2 1.5.14/66. Snapshot
+snapshots/HyperTlovez-1.5.14-source-2026-12-20.tar.gz.
+Not published. Device pending: triple/dual centred, clock
+not overlapped, entry avoidance, smoothness = 1.5.13.
+
+## 1.5.15 (67) 2026-12-20 island group truly centred + sides rest at margins
+Device 1.5.14: user says only clock/battery moved to edges, island
+not centred; also sides must not hug edges. Frame measure (1156px,
+centre 578): triple 268-953 centre 610.5 (+32.5, gaps 268/202),
+dual 316-922 centre 619 (+41, gaps 316/233), clock glyph left 52px
+triple / 77px dual. Root: bundle Region is drawn screen coords
+(includes our window shift) but was unioned raw with native pill
+bounds -- group width inflated by applied offset, centre shifted
+offset/2, centering closed only 2/3 of error (equilibrium +32/+41
+matches). 1.5.14 clamp was not the binding constraint. Fix
+(ThreeIslandCenter only): Region converted to native before union
++ fallback path same; outlier filter compares screen-vs-screen;
+touchNearIsland adds offset back. Sides: while islandCentering,
+clock/right rest at user set margins (squeeze/avoid caps only, screen
+hard clamp last), no gap-midpoint side centering pushing to edges;
+single-island side centering unchanged. Entry bound retained only
+while entry visible. No frame/wakeup change (1.5.13 smoothness kept).
+Build SUCCESS 2m41s (build-1.5.15.log), aapt2 1.5.15/67, cert
+298487d9 identical to 1.5.13, APK 2,794,245 bytes SHA256
+8373cf5d... Snapshot snapshots/HyperTlovez-1.5.15-source-2026-12-20.tar.gz.
+Not published. Device pending: triple ~235-920 / dual gaps equal,
+clock/battery at set margins not edges, entry, smoothness = 1.5.13.
+
+## 1.5.16 (68) 2026-12-20 岛组居中根因修复（未发布，待真机）
+- 量测：1.5.15 视频三岛 269-953 中心611(+33)、双岛 316-922 中心619(+41)，与 1.5.14 几乎相同；第二段视频单岛 347-808 中心577.5 居中、多岛仍不对称。1.5.15 坐标修复零效果，证伪 Region 坐标假设为绑定约束。
+- 根因（定量反推）：岛窗口全宽 + gravity LEFT + x=-33/-41 时无 FLAG_LAYOUT_NO_LIMITS，窗口布局把 frame 钳回屏内，lp.x 是负值但绘制纹丝不动（A_drawn≈0，原生位置）；代码用 believed offset 做坐标换算，desired 每周期再减 33/41，发散到 ±20% 钳制 -231px；时钟左缘 52→110 只是 1.5.15 守边距分支生效。1.1.3/1.1.5 已有全宽窗口 x 被忽略的记录，1.3.2 钉 width=displayWidth 仍是全宽。
+- 修复（仅 ThreeIslandCenter.kt）：①移动时 lp.flags |= FLAG_LAYOUT_NO_LIMITS，offset 0 精确恢复基线 flags；②settle 后 180ms 校验 root.getLocationOnScreen 与基线+offset，偏差>3px 则恢复插件参数并回退 root translationX（1.1.1 已证能移绘制），不再用 believed offset 发散；③hook WindowManagerGlobal.updateViewLayout，插件 settle 后重置 x/gravity/width/flags 时事件驱动重申（自身提交与 desired 一致不触发）；④drift 检测补 lp.x/flags；offset 0 静止时基线跟随插件当前参数；⑤Region 坐标双解释择近 counted 组中心 + 中心距 ≤40dp 守卫；⑥effectiveRootOffsetPx 覆盖 translation 回退；⑦常开节流诊断日志 three island centre diag（每种多岛几何一行，≥1s 间隔）：pills/data/measured/native/region/desired/applied/windowOffset/lpX/lpW/lpG/lpF/rootLocX/baseLocX/moveFailed/entry。
+- 两轮审计：独立代码审查（根因排序+定量反推）+ 独立视频量测；第二轮 diff 审查确认回退路径/hook 自触发/Region 守卫 40dp 覆盖三岛 36dp 中心差。
+- 构建：Gradle daemon 在本机持续 dispatch 失败（疑内存不足，avail ~200MB，多轮重试+子代理重试均失败），改手工管线：kotlinc 编译 ThreeIslandCenter.kt（其余类用 1.5.15 编译产物）→ d8 合并 external dex + project per-class dex（除旧 ThreeIslandCenter）+ 新类 + R.jar → 替换 1.5.15 APK classes.dex、patch manifest versionCode 68/versionName 1.5.16 → zipalign → 同 keystore apksigner。核实 aapt2 1.5.16/68、证书 298487d9… 与 1.5.15 一致、zipalign ok、xposed 元数据齐、dex 含 diag 字符串、类数 1374 vs 1371（lambda 合成命名差）。APK 2,803,508 字节 SHA256 b3b7d927…。源码快照 snapshots/HyperTlovez-1.5.16-source-2026-12-20.tar.gz。后续环境恢复后应以 Gradle 重打同源码复核。
+- 未动：返回入口、隐私图标、预测动画、边距、主题、设置 UI、功耗路径（诊断日志节流、校验 one-shot、drift hook 事件驱动，无轮询）。
+
+## 1.5.17 (69) 2026-12-20 三岛触发/展开抽搐/回落偏右
+- 真机 1.5.16: 三岛无法触发、展开两侧抽搐、回落先偏右再居中。日志 diag: 窗口真移动 rootLocX=lpX=-45~-51 moveFailed=false; region 恒定 310-928 (native 坐标实证), morph 时 desired=-54/-67/-89 = -45+applied 正反馈 (1.5.16 双解释择近选错 region-applied)。展开期 desiredRoot 硬切 0 拉回原生。
+- 视频量测 (592宽缩放): 双岛组约 283-912、三岛约 279-898 (换算1156), 滑动/展开两侧重影跳动。
+- 修复仅 ThreeIslandCenter: region native 为真值 (删双解释+中心门限), data>=2 时以稳定 region 居中不用 morph pill union; expanded 与松手后700ms 冻结 held 多岛目标 (root+clock+right), 回落直接居中; drift 重申避开手势/展开/松手700ms, 不与插件 relayout 打架 (三岛揭示)。
+- 构建: Gradle daemon 内存不足仍失败 (avail ~107-267Mi), 手工管线 kotlinc 编译 hook 源 + d8 合并 external/global/project dex (除旧 ThreeIslandCenter) + 新类, patch 1.5.16 APK 版本 69/1.5.17, zipalign, 同 keystore 签名 cert 298487d9 一致。APK SHA256 1e578edb... 环境恢复后 Gradle 重打复核。未发布, 待真机。
+- 1.5.17 追加第二轮审计: 手势期窗口硬冻结 (targetRoot=applied), 去掉 DOWN force 提交; 重打 SHA256 df9fcca7...
+
+## 1.5.18 (70) 2026-12-20 做减法: 回到1.5.13+最小居中
+- 用户判定1.5.17负优化: 无三岛样式、无岛回位慢一拍。视频量测: 双岛静止270-887中心+0.5居中成立但漂移-7.5/停+40.5后单帧跳回; 全片无真三岛; 滑动两侧先同步平移~24px(predictive全额); 展开时钟先走51px岛单帧跳40-44px。日志diag仅3条: desired同几何恒-45, applied差44/34px追不上, 状态切换后偏移清零重追, moveFailed=false。
+- 砍掉1.5.14-17叠加: updateViewLayout drift hook抢参数、Region双解释、700ms post-touch冻结、translation fallback校验、常开diag、rest-at-margin分支、两侧守边距等。源码回到1.5.13快照重做。
+- 保留/最小新增: FLAG_LAYOUT_NO_LIMITS真移动(证实); 严格居中去时钟宽/边距/右图标钳制(1.5.14量测有效部分); data>=2 group=稳定native Region( desired恒定); avoid final-only(去actual阶梯耦合); predictive岛侧钳制只钳分量; expanded且data>=2 held冻结(15s过期/入口出现失效), 无岛单岛立即回位不冻结。
+- 构建: Gradle daemon dispatch仍失败(内存), 手工管线kotlinc+d8以1.5.13 APK为底包patch版本70/1.5.18, zipalign, 同keystore签名cert 298487d9一致。APK 2,799,412字节 SHA256 3aef36d4... 快照 snapshots/HyperTlovez-1.5.18-source-2026-12-20.tar.gz。未发布, 待真机: 三岛滑动触发、无岛立即到位、双三岛居中、展开回落不抽搐不重叠、流畅=1.5.13。
+
+## 1.5.19 (71) 2026-12-20 三岛真冻结+两侧守边距
+- 1.5.18审查: 双/单岛居中成立; 三岛闪现<1s塌回、盖时钟电量出屏、两侧71次跳变、无岛晃慢、双岛信号5G被挤没、药丸重叠、展开回落偏右。
+- 两轮审计定案: 冻结是假冻结(目标层冻、弹簧+窗口提交层手势/松手后仍移动并抢插件参数, 1.5.13窗口钳制时no-op, NO_LIMITS后变真实位移落在揭示窗); 坐标补偿不做(本地坐标天然正确)。
+- 修复仅ThreeIslandCenter: rootFrozen手势+松手800ms多岛真冻结(弹簧目标+applyRootOffset提交层, force恢复放行, 820ms唤醒, 解冻lp.x对账不抢); DOWN去force commit改吸附已提交px; touchNearIsland补窗口偏移; 多岛两侧REST守设置边距(去间隙中点追morph, 单岛侧居中不变, 右区永不左拉进岛); predictive无岛严格门控(data>=1或有药丸, 单岛不误杀); margin NONE立即塌陷; expanded held不依赖data>=2; 节流diag日志1/s; 两侧审查追加: predictive钳制改0含区间只钳分量(total钳制瞬移盖时钟主因)+limits并入屏幕界, anim trailing不延长, predictive阻尼临界60, held展开多岛刷新去15s悬崖。
+- 构建: Gradle daemon仍dispatch失败(内存avail~285Mi), 手工管线kotlinc2.0.21编译hook源+d8合并external/global/project dex(除旧ThreeIslandCenter)+新类+R.jar, patch1.5.18 APK版本71/1.5.19, zipalign, 同keystore签名cert298487d9一致。APK 2,848,564字节 SHA256 8681c425... 快照snapshots/HyperTlovez-1.5.19-source-2026-12-20.tar.gz。环境恢复后Gradle重打复核。未发布, 待真机。
+
+## 1.5.20 (72) 2026-12-20 止血: 回1.5.13+最小居中全链路
+- 1.5.19真机全乱套。证据审查: diag10条data/region全null、pills max2、desired0x9/-89x1 applied-44; 视频三岛266-956中心+33恒盖时钟从未居中、双岛双稳态268-881(-3.5)/312-925(+40.5)差44跳变、单岛/展开面板粘滞偏-44; 无崩溃掉帧。
+- 根因: 多岛判定依赖data/region恒null+左小岛Hidden投影被过滤=>pills=1误判单岛desired=0; 窗口真移动后手势/展开期仍推动窗口; applied粘滞带偏单岛/面板。
+- 源码回退1.5.13快照, 砍1.5.14-19全部叠加。最小新增(仅ThreeIslandCenter+版本): bundle先parse/空值不覆盖/显式data才更新+15s失效; Hidden投影药丸单独收集(compact+alpha+outlier+data否决)供几何effectiveCount, 隐私不变; NO_LIMITS只动一位+基线恢复; 严格居中去时钟/边距/右图标钳制只留屏边+入口; 可信组门(region覆盖/合并/data吻合/eff>=3, 否则hold不猜); 手势期root/两侧base/commit三层冻结+DOWN不force; 展开hold offset回落直接居中; 居中目标100ms稳定门(唤醒重排防死锁); diag节流含proj。
+- 三轮审查: 代码审查+证据审查+最终diff审计(P1 settle死锁/恒真门/region无TTL/投影无校验已修)。
+- 构建: 内存紧Gradle未跑, 手工管线kotlinc2.4.10编译ThreeIslandCenter+d8合并external/global/project per-class dex(除旧ThreeIslandCenter)+R.jar+新类, 以1.5.13 APK为底patch版本72/1.5.20, zipalign, 同keystore签名cert298487d9一致, aapt2核实, dex含diag/proj, 类数1373。APK 943K(压缩差异) SHA256 475a31f1... 快照 snapshots/HyperTlovez-1.5.20-source-2026-12-20.tar.gz(不含keystore/密码)。环境恢复后Gradle重打复核。未发布, 待真机。
+
+## 1.5.21 (73) 2026-12-21 隐私图标挤压动画（进行中）
+- 需求: 用户真 iOS 录屏指出定位箭头在时钟右侧出现时把时钟往左挤、消失时钟滑回, 全程动画。选定加隐私图标挤压动画。
+- 基底: 源码树已从 snapshots/HyperTlovez-1.5.13-source-2026-12-20.tar.gz 精确恢复 (diff 仅 app/build 产物目录), 1.5.14-1.5.20 逻辑全部不带。公开基线仍 1.5.10, 不发布。
+- 设计: 新增独立挤压分量 squeezeOffset (临界阻尼弹簧 omega=20 同 clock base), 总时钟位移 = base + predictive + squeeze; 自有容器随 appliedClockOffset 总量走 (现有 sync), HyperTweak 容器只写 squeeze 分量 (其从不写 translation, 1.5.11 已核)。挤压量 = 可见左移图标总宽 (自有克隆 fadeTarget=true / HT 容器 VISIBLE 子项, 取有货一路), 上限 40dp 且不超过时钟到最小边距 (6dp) 的可用空间。测量只在 geometry 路径隐私更新后, 帧路径只积分弹簧+写 translation。图标出现时钟左移让位 (组右缘锚定, 同 iOS), 消失滑回设置边距, 无图标静止与 1.5.13 完全一致。
+- 状态矩阵:
+  | 状态 | 挤压行为 |
+  |---|---|
+  | 无图标静止 | squeeze=0, 与 1.5.13 一致, 帧循环停 |
+  | 一个/多个图标出现 | 弹簧左移 min(图标宽,40dp,可用空间), 与克隆淡入同步 |
+  | 图标增减 | 目标按新总宽平滑增减, 不跳变 |
+  | 图标全消失/左移开关关/让位 HT | 目标 0, 滑回设置边距 |
+  | 岛出现+岛时隐藏开 | 冻结测量量 (不与岛避让反向打架), 仅空间上限可收挤压防出屏; 岛消失后重测 |
+  | 岛出现+岛时隐藏关 | 继续测量, 空间上限随 base 左移收紧, 时钟不低于最小边距 |
+  | 返回入口出现 | X 挤压与 Y 上移独立叠加, 入口锚点不动 |
+  | 预测动画滑动 | predictive 分量叠加不变 |
+  | 锁屏/AOD | 冻结测量量, 主容器 GONE 不释放挤压, 解锁无残留跳变 |
+  | 下拉通知/控制中心 | geometry 不跑不测量, 不采纳临时偏移 (shadeShowing 现有门) |
+  | 岛手势触摸期 | geometry 冻结不测量, 弹簧只收尾 |
+  | 边距滑杆调小 | 空间上限收紧, 挤压平滑收一部分, 时钟守最小边距 |
+  | RTL | 挤压方向镜像 (+x), 上限按右缘算 |
+  | 动画关闭 (animators off) | 与 base 一样瞬时到位 |
+  | fail-open/restoreImmediate | squeeze 清零, HT 容器 translationX 写回 0 |
+- 两轮独立审查: 第一路(状态矩阵/死锁功耗)+第二路(冲突面/复位)均指出 P1 纯 HyperTweak 左移路径图标事件被自有开关门控不唤醒、测量读陈旧缓存容器可残留; 已修: 图标/blocklist 事件在缓存有 HT 容器时也唤醒, 测量改走 findPrivacyContainers 节流扫描+attached 检查。P2 宽度未知重试计数复位可拖满 6s 帧循环已修 (仅总宽为 0 才重试, 耗尽不清零)。P3 restorePrivacyIcons 补清 HT 容器 squeeze X。入口与挤压 X 几何 (时钟朝入口方向走) 列真机待测, Y 行错开不重叠预期。
+- 补充证据 (2026-12-21 11:46 真机录屏+日志): 时钟重影/三岛盖时钟/右侧挤出/两侧跳变/展开重叠为 1.5.13 既有三岛严格居中未啃下问题, 本次不修不叠逻辑。日志扫查: MIUIScout 0、FATAL 0、Skipped frames 0、SystemUI 崩溃 0。本次挤压只把时钟+左图标朝远离岛方向移且有最小边距上限, 右区/岛窗口/居中逻辑零改动, 不加重上述问题 (真机回归对照)。
+- 构建: Gradle daemon 仍 dispatch 失败 (avail ~330MB, 低 Xmx 亦失败), 手工管线: kotlinc 2.4.10 编译 ThreeIslandCenter.kt (classpath android-37+既有 classes+R.jar+libxposed api) -> d8 合并 external dex + project per-class dex (除旧 ThreeIslandCenter) + R jar dex + 新类 -> 以 1.5.13 APK 为底包替换 classes.dex (classes2 RecordTag 保留)、二进制 patch manifest versionCode 73/versionName 1.5.21 (结构化 AXML 解析非盲替换)、zip 重打包保留各条目原压缩方式 (resources.arsc stored)、zipalign -p 4、同 keystore apksigner。验证: aapt2 1.5.21/73、证书 298487d9... 与 1.5.13 逐字一致、zipalign -c 通过、arsc compress_type=0、dex 含 squeeze 字段、类数 1371。APK 2,799,412 字节 SHA256 cb0869ce... 快照 snapshots/HyperTlovez-1.5.21-source-2026-12-21.tar.gz (不含 keystore/密码)。环境恢复后 Gradle 重打复核。未发布, 待真机。
+
+### 1.5.21 扩围: 修三岛 bug 组 (2026-12-21 录屏定根因)
+- 录屏量测 (1156宽, 5fps抽帧): 无岛电池已贴右缘被切; 双岛右侧只剩电池、信号/5G消失; 三岛组约262-968中心615偏右37; 滑动期时钟左缘在78-110间跳 (重影=位置跳变非双View, 静帧无双时钟); 右侧白内容延伸到1151 (电池出屏)。日志 MIUIScout/FATAL/Skipped frames 均为0。
+- 根因: 1.5.13 窗口全宽 x 负值无 FLAG_LAYOUT_NO_LIMITS 被系统钳回屏内, 绘制不动但代码 believed offset 已移动: 两侧避让按幻影岛缘算 (时钟多让33px、右区按幻影右缘居中把电池推向屏外/信号压到真岛下), 目标随 believed 量跳变。展开时 desiredRoot 切0 窗口回原生, 面板与两侧跳。Hidden 投影左小岛不计数, 三岛组宽/中心算错。bundle region/data 空值清掉好值 (1.5.19 diag 实证)。
+- 修法 (最小, 吸收已验证教训不叠 1.5.14-20 逻辑): ①NO_LIMITS 只动一位真移动窗口, offset0 恢复基线 flags; ②手势期窗口提交冻结 + DOWN 不 force commit 改吸附已提交 px 并清速度; ③展开期保持多岛 desiredRoot 不切0, 回落直接居中; ④Hidden 投影药丸 (exact Hidden+compact+alpha链+data否决) 计入组宽/多岛判定, 隐私/展开语义不变; ⑤bundle 空 region/缺 data 不覆盖, 显式 data<2 才清, region 15s 过期; ⑥严格居中去掉时钟宽/边距/右图标钳制, 只留屏边+入口界, 两侧守设置边距由既有公式。
+- 1.5.21 扩围版构建: 同手工管线重打 (kotlinc2.4.10+d8+1.5.13底包+manifest patch+arsc stored+zipalign-p4+同签名298487d9), aapt2 1.5.21/73, APK 2,803,508字节 SHA256 36356ac3... 快照已更新。未发布, 待真机逐bug验证: 三岛触发/停留、展开回落、两侧跳变、信号5G、电池出屏、时钟重影。真移动窗口在1.5.16-19曾致三岛揭示失败, 本次手势冻结/DOWN不commit/投影识别/展开hold为针对性缓解, 未经真机不声称修好。
+
+### 1.5.22 放弃严格居中+保挤压+修右区 (2026-12-21)
+- 真机反馈 1.5.21: 隐私挤压动画「做得挺完美」保留; 三岛又丢无法显示, 用户授权「实在做不出来三岛居中就算了吧」; 有岛切无岛右区飞出不落设定边距; 双岛右边有空间 5GA 消失。录屏 1d/1dd90195 + 日志 LSPosed_20261221_120853 (MIUIScout/FATAL/Skipped 0, 无 diag)。
+- 录屏量测 (1156宽, 2fps抽帧+亮像素): 单岛右簇右缘 1010-1034 正常; 无岛帧右簇 986-1150 电池被切 (飞出约+130px); 双岛只剩电池约940-1010, 岛右缘约880到电池间约60px 空档信号/5GA 缺席。
+- 根因: ①真移动窗口 (NO_LIMITS) 与插件手势/揭示抢窗口, 三岛调不出 (1.5.16-19 同病)。②右区 gap 居中按 bounds 算: 双岛时系统已藏信号/5G, bounds 只剩电池, 居中电池-only 簇把 5GA 持续挤出; 双->无目标大跳+速度继承飞出右缘。③两侧避让按 believed offset 幻影岛缘。
+- 修法 (1.5.13 基底, 仅 ThreeIslandCenter.kt+版本号): 只保留 1.5.21 挤压 hunks (选择性 patch, 严格居中 hunk 剔除); desiredRoot 恒0, applyRootOffset offset=0 且 applied=0 直接 return 不碰 lp (两轮审查 P1/P2-1, 防 drift 写回抢窗口; legacy 非0 一次性恢复); avoidLeft/Right=岛组真实绘制边缘; 多岛右区 rest 在设置边距 (zero.right) 不 gap 居中, 仅真实重叠才推开+硬钳, 切无岛只动画边距差准确落位; 单岛 gap 居中不变。岛组原生位置不严格居中为用户接受取舍。审查 P2-3: 容器退出缓存清 squeeze X/Y。P2-2 入口净空随居中删除, 三岛+入口同屏待真机确认。
+- 构建: Gradle daemon dispatch 仍失败 (avail ~850MB), 手工管线 kotlinc2.4.10 (gradle lib embeddable) 编译 ThreeIslandCenter -> d8 合并 external dex+global synthetics+R.jar+project classes (除旧 ThreeIslandCenter 换新) -> 1.5.13 底包替换 classes.dex (classes2 保留)、manifest patch 74/1.5.22、保留条目压缩方式、zipalign -p 4、同签名。验证: aapt2 1.5.22/74、证书 298487d9 与 1.5.13 一致、zipalign -c 通过、resources.arsc compress_type=0、dex 含 squeeze、类数1372。APK 2,811,700字节 SHA256 d2e4666a... 快照 snapshots/HyperTlovez-1.5.22-source-2026-12-21.tar.gz (无 keystore/密码)。未发布, 待真机: 三岛触发/停留、切无岛右落位、双岛5GA、挤压保持。
+- 追加 (用户决定砍预测动画): 彻底删除预测动画——ThreeIslandCenter 驱动/弹簧/stepPredictive/onSwipeSignal/Interactor+SwipeCoordinator 钩子/MOVE 观察删 (触摸 hold 保留: 手势期冻结几何防两侧追滑动, 松手刷新; 岛长变化的避让挤压保留, 两侧随真实岛缘平滑让位/回落, 非预测弹跳); Prefs 键/变量/读取删 (旧键留存储不读); MainActivity 开关/滑杆/预览动画删。共删约430行 (ThreeIslandCenter ~215 + MainActivity 184 + Prefs 31), grep predictive 仅剩 predictive-back 与删除注释, dex 内 predictive 字符串0。重打包: APK 2,799,412字节 SHA256 28f44451..., 类数1366, 其余验证同上。快照已更新。
+- 两轮审查 P2 追加修: shade/touchHeld dirty 不空转帧循环、returnProgressDirty 入 keepRunning、帧 cap 只用新鲜 bounds(<1s)、RTL 展开避让对称、挤压宽度 unknown 即重试、删 entryVisual/barCenter/rightIconLimit 等死代码。最终 APK SHA256 7d509c86... (覆盖上一行 28f44451), 快照已更新。
+
+### 1.5.23 右区落位修复 (2026-12-21)
+- 真机反馈 1.5.22: 预测动画已删好确认; 无岛切双岛右电池飞出屏; 超长岛消失后右簇错位不在设定边距; 重启 SystemUI 后右组件跑中间不自动落边距。录屏 c2/c2daf341 + 截图 18060_2 + 日志 LSPosed_20261221_123510 (无崩溃证据)。
+- 录屏量测 (1156宽 4fps): 静止右缘约1046; 飞出帧右缘1127-1155持续约0.25s后回落; 截图无岛右簇比设定边距偏左约70px。
+- 根因: ①多岛避让公式允许右簇越过设定边距推到屏幕硬钳边缘, bounds 为过渡前旧宽度 (250ms缓存) 目标持续偏右; 帧硬钳在 bounds 过期/被失效 (cachedRightBoundsMs=0) 时整段跳过。②pill消失后 data/region 无过期仍判 MULTI/SINGLE 边距, settled 后无事件纠正; margin debounce adoption 可能丢失。③重启捕获 bar/right 后未置 geometryDirty, 帧在64ms几何间隔内跳过几何、见 settled 停循环, 右簇停原生中间位置等无关事件。
+- 修法 (仅 ThreeIslandCenter.kt+版本号, 1.5.22基底): 右目标永不越设定边距 (LTR min zero.right / RTL max); 帧硬钳不因 bounds 年龄跳过 (容器匹配即可), 安全落位同钳 (cappedRightOffset); onStatusBar/setRight/setClock 置 geometryDirty+schedule; pendingMarginState 保持帧循环至 adoption; pills空且data<1 立即 force NONE 边距; region 15s 过期 (lastRegionAtMs)。岛窗口不碰、预测不恢复、挤压/返回/隐私/锁屏scope/主题/赞助未动, 静止零唤醒无轮询。
+- 构建: Gradle assembleRelease --no-daemon 成功 (3m17s, 内存恢复), APK 2,785,613字节 SHA256 2c15d15c... (审查补修后重打), aapt2 1.5.23/75, 证书 298487d9 与 1.5.22 一致, zipalign -c 通过, resources.arsc stored, dex 无 predictive 有 squeeze。快照 snapshots/HyperTlovez-1.5.23-source-2026-12-21.tar.gz (无keystore/密码)。未发布, 待真机: 无岛↔双岛不飞出、长岛消失落边距、重启SystemUI自动落边距、双岛5GA、挤压保持。
+- 1.5.23 审查补修 (独立审查 P1): setRight 换 view applied 同步 bug (applied=base 使相对写入抵消边距, 重启必现) 改 applied=0+速度清零; settled 纳入 applied≈base; setBar/barLayout/root捕获/kg解锁置 dirty; bounds 对象随容器清; shade 期间跳帧钳; data/region 佐证 MULTI 限 2.5s 新鲜度+过期合并唤醒 (替代 15s 被动过期)。
+
+### 1.5.24 iOS 定位箭头 (2026-12-24, 未发布, 待真机)
+- 需求: 用户真 iOS 录屏逐帧: 天气 App 定位时时钟右侧先出现蓝色实心圆+白色定位箭头约3秒 (7.2-10.2s), 随后变无底色箭头持续显示 (11-17s), 时钟横向挤压让位; 切计时器箭头仍在; 定位结束箭头消失时钟滑回。明确不要 1.5 秒后露系统图标。
+- 实现 (ThreeIslandCenter + 新 IosLocationArrowView + Prefs + MainActivity 开关): 状态机 IDLE->SHOWING(阶段1蓝圆白箭头2.5s)->DONE(阶段2箭头持续, 系统定位图标全程隐藏替代)->定位结束 IDLE。箭头自绘 Canvas (SF location.fill 剪影, 蓝 0xFF0A84FF), 占定位克隆同盒同边距, 挤压宽度不变; 阶段过渡蓝底300ms淡出+箭头放大变时钟色; 箭头色跟随时钟反色 (syncCloneTint)。
+- 双左置路径: 自有克隆 (fadeTarget 逻辑判定, 克隆 GONE 隐藏) 与 HyperTweak 容器 (箭头作外来子 View 插入定位克隆位, 其 syncClones 只重排自有克隆不 cast/不删外来子项, 已核 HyperTweak 源码; 定位克隆 GONE 隐藏, 逻辑活动判定读右侧原图标 isIconVisible 防淡出期误判 DONE 锁死)。无左置定位图标时惰性不生效。
+- 防闪: 定位持续不重复; 结束3秒内重现直达阶段2不重播蓝圆; 开关中途关->箭头撤、系统图标恢复本会话不再播; 中途开不补播; 图标/容器重建迁移箭头并隐藏新图标; 锁屏不触发 (keyguard 门); fail-open/restore/teardown 撤箭头恢复系统图标, 绝不留隐藏残留。事件驱动+one-shot 定时, 零轮询; hook 全 runCatching。
+- 开关: 隐私图标区「iOS 定位箭头」默认开 (用户明确要求; 需定位已左置, 自有或 HyperTweak 均可)。
+- 冲突审查: 返回主功能/入口锚点未动; 隐私左置/隐藏/锁屏隐藏/挤压/三岛/边距逻辑未动, 仅挤压测量 HT 路径箭头替 GONE 定位克隆计数 (同宽不跳), 自有路径克隆 fadeTarget 计数不变; 有岛隐藏容器 alpha 覆盖箭头同容器继承; 岛窗口不碰; 静止零唤醒 (仅图标事件/1.2s 对账点检查, 开关开时图标事件多一次唤醒)。
+- 构建: Gradle daemon 内存 dispatch 失败 (avail ~570-720MB, 多轮重试), 手工管线: kotlinc 2.4.10 全源码编译 (类数 58->60, 仅新增箭头两类; 编译抓修 saveCurrent 参数错位) -> d8 合并 project+R+libxposed service+kotlin-stdlib -> 以 1.5.23 APK 为底替换 classes.dex (classes2 保留)、结构化 AXML patch versionCode 76/versionName 1.5.24、保留条目压缩方式 (resources.arsc stored)、zipalign -p 4、同 keystore apksigner。验证: aapt2 1.5.24/76、证书 298487d9 与 1.5.23 逐字一致、zipalign -c 通过、dex 含 IosLocationArrowView/开关键/IXposedService。APK 2,774,836 字节 SHA256 7f2c17f5... 快照 snapshots/HyperTlovez-1.5.24-source-2026-12-24.tar.gz (无 keystore/密码)。环境恢复后 Gradle 重打复核。未发布, 待真机: 蓝圆出现/时长/过渡、白箭头持续、切 App 保留、结束滑回、挤压不跳、与静音等图标共存、有岛/锁屏/开关关、流畅=1.5.23。
+
+### 1.5.25 定位箭头改用户方案 (2026-12-24, 未发布, 待真机)
+- 真机反馈 1.5.24: 走通但不好看。用户方案: 定位开始显示 iOS 定位隐私箭头图标 (无蓝圆底), 约2秒后消失并显示系统自带位置隐私图标。
+- 改动 (ThreeIslandCenter + IosLocationArrowView + MainActivity 文案 + 版本77): 箭头去蓝圆/blueFraction 删除, 纯箭头跟随时钟反色; 状态机 IDLE->SHOWING(箭头2s, 系统图标同盒隐藏)->DONE(箭头200ms淡出后移除+系统图标恢复显示, 原子换位挤压宽度不变, 定位持续系统图标正常显示不重播)->定位结束 IDLE 全重置, 下次定位再播 (删3s冷却抑制)。淡出中定位结束/关开关/图标重建由 generation 守卫+既有 DONE 分支处理, 不留隐藏残留。开关默认开不变, 双左置路径 (自有克隆/HyperTweak 容器) 不变, 挤压/返回/三岛/隐私左置隐藏未动, 事件驱动+one-shot 零轮询。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 2m51s (jdk17-ipv4 + hypertweak gradle-home + gradle-9.8.1; 前两次 dispatch 失败为 GRADLE_USER_HOME/JDK 不对)。aapt2 1.5.25/77, 证书 298487d9 与 1.5.24 一致, zipalign -c 通过, resources.arsc stored, dex 含 IosLocationArrowView/IXposedService 无 blueFraction。APK 2,796,577字节 SHA256 99ba4da4... 快照 snapshots/HyperTlovez-1.5.25-source-2026-12-24.tar.gz (无keystore/密码)。未发布, 待真机: 箭头出现/2秒消失/系统图标接续、持续不重播、结束重置下次再播、挤压不跳、浅色反色、开关中途关、有岛/锁屏、流畅对照。
+
+### 1.5.26 定位箭头改用户符号原文 (2026-12-24, 未发布, 待真机)
+- 真机反馈 1.5.25: 自绘箭头太小太实像小三角, 不是用户发的图标素材。用户纠正: 不用重绘/自己画, 直接把他发的符号加到状态栏。
+- 符号原文码点: U+E0F9 (私有区, 他手机图标字体字形)。实现: IosLocationArrowView 改 TextView 直接显示 "\uE0F9", 系统默认字体, 15sp 与时钟协调, 颜色跟随时钟反色 (arrowColor), gravity center, includeFontPadding=false。逻辑不变: 定位开始时钟右侧显示约2秒后消失、系统位置图标接续, 持续不重播, 结束重置; 开关/双左置路径/挤压/返回/三岛/隐私左置隐藏未动, 仅换箭头 View 实现+版本号78。
+- 风险明说: U+E0F9 是私有区码位, SystemUI 系统默认字体若无此字形真机显示方框 (tofu)。备选: 把他手机对应图标字体打包进模块用 Typeface 加载, 或回退自绘箭头。待真机一看便知。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 2m32s (jdk17-ipv4 + hypertweak gradle-home + gradle-9.8.1)。aapt2 1.5.26/78, 证书 298487d9 与 1.5.25 逐字一致, zipalign -c 通过, resources.arsc stored, dex 含 U+E0F9 与 IosLocationArrowView。APK 2,796,177字节 SHA256 68482541... 快照 snapshots/HyperTlovez-1.5.26-source-2026-12-24.tar.gz (无keystore/密码)。未发布, 待真机: 符号是否正常显示 (非方框)、大小与时钟协调、2秒消失系统图标接续、反色、持续不重播、流畅对照。
+
+### 1.5.27 右簇组件丢失自恢复 (2026-12-24, 未发布, 待真机)
+- 用户反馈: 右侧状态栏组件莫名消失/与时间重叠/错位/不严格执行设置边距。日志 LSPosed_20261224_211059: full.log 无 hypertlovez 异常/AndroidRuntime 0/SystemUI 崩溃 0 (DEBUG_DIAG=false 本就无诊断行); SystemUI 作用域共存 HyperIsland/MiHelper/Customiuizer/HyperLight/HyperTweak/Bose 多个改状态栏模块; HyperTisland 不在 SystemUI 作用域; hyperappleglass v0.4.21 KSU 模块无 disable 文件 (疑似重新启用, 与 12-22 停用确认矛盾, 待用户确认)。
+- 根因 (代码不对称): 时钟 applyClockOffset 有 1.2.6 lostComponent 保护, 右簇 applyRightOffset 没有。外部写入者 (下拉/岛动画/其他模块) 把 system_icons translationX 重置回 baseline 时, 纯相对写入 desired=baseline-applied+offset, settled 后 offset==applied 使右簇永久停在原生位置 (边距不执行/与岛时钟重叠/信号被挤没), 而 applied 仍宣称偏移已在, settled 判定通过帧循环停止, 无自恢复。drift 分支还把 baseline 误采纳为 baseline-applied 污染跟踪。
+- 修法 (仅 applyRightOffset+版本号79): 镜像时钟保护 -- applied!=0 且 current 恰在 baseline±1px 判组件被抹, 全额重加 baseline+offset 且不污染 baseline; 其他外部 delta 仍采纳保留 (1.5.4 绝对基线不回来); 恢复时打一行 Log.i right component recovered 便于下次日志实证; bounds 失效+geometry 重算不变。返回/隐私左置/定位箭头/三岛/挤压/流畅未动, 静止零唤醒。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 3m45s (jdk17-ipv4+hypertweak/gradle-home+gradle-9.8.1)。aapt2 1.5.27/79, 证书 298487d9 与 1.5.26 一致, zipalign -c 通过, resources.arsc stored, dex 含 recovered 日志/IXposedService。APK 2,796,357字节 SHA256 b70f5448... 快照 snapshots/HyperTlovez-1.5.27-source-2026-12-24.tar.gz (无keystore/密码)。未发布, 待真机: 右簇消失/重叠/边距是否自恢复, 下拉开关/岛出现消失/重启SystemUI后右落位, 返回/箭头/三岛/流畅对照 1.5.26。
+
+### 1.5.28 右簇偏移双倍去重 (2026-12-24, 未发布, 待真机)
+- 真机反馈 1.5.27: 状态栏右边电池太靠内。日志 LSPosed_20261224_213218: right component recovered 两次 (21:31:38/21:32:15, 第二次紧跟下拉关闭) applied=-94; 截图量测右簇右缘约944/1156, 右边距约212px ≈ 2x94+原生边距, 双倍叠加实证。
+- 根因: 咱的偏移分量被算两次 -- 新实例/新 View 捕获基线时旧写已在 translationX 上 (applied 已重置0) 把 -94 当基线, 或 drift 采纳把双倍状态水泥化 (baseline=current-applied=-94); 此后 baseline==applied, 右簇停在 baseline+offset=-188, 1.5.27 恢复保护还在污染基线上反复全额重加。
+- 修法 (仅 applyRightOffset+版本号80): 三种双倍形态去重, 只写 baseline+offset 一次 -- 捕获时已在目标位 (translation≈offset)、current≈baseline+2xapplied、baseline 本身≈applied (settled 且 |applied|>16px 才判, 防弹簧中途误触发, 基线先减回 applied)。去重打 Log.i right component deduped。返回/隐私左置/定位箭头/三岛/挤压/边距目标未动, 静止零唤醒。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 3m04s。aapt2 1.5.28/80, 证书 298487d9 与 1.5.27 逐字一致, zipalign -c 通过, resources.arsc stored, dex 含 deduped/recovered。APK 2,796,821字节 SHA256 4eead00a... 快照 snapshots/HyperTlovez-1.5.28-source-2026-12-24.tar.gz (无keystore/密码)。未发布, 待真机: 电池右边距严格落设置值、下拉开关后不双倍、岛出现消失避让释放回落、返回/箭头/三岛/流畅对照 1.5.27; 再抓日志看 deduped 是否触发。
+
+### 1.5.29 右簇随岛移动恢复 (2026-12-24, 未发布, 待真机)
+- 真机反馈 1.5.28: 右簇被写死, 不会随着岛移动。根因: 1.5.23 钳制 min(rightShift, zero.right) 与多岛公式 max(zero.right, avoidRight+gap-bounds.left) 组合恒等于 zero.right, 右目标钉死在设置边距, 岛变长避让量被钳掉 (去重逻辑无辜, 其 settled 条件不钉动态目标)。
+- 修法 (仅钳制+版本号81): 避让可从设置边距向原生位 (0) 旅行, 岛变长平滑挤压右移、岛缩短/消失回落设置边距; 永不越原生位, 1.5.23 陈旧 bounds 飞出不复现; 硬屏钳/弹簧/去重/恢复保护不变。返回/隐私左置/定位箭头/三岛未动, 静止零唤醒。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 3m09s。aapt2 1.5.29/81, 证书 298487d9 与 1.5.28 一致, zipalign -c 通过, resources.arsc stored。APK 2,796,809字节 SHA256 ac2c8c89... 快照 snapshots/HyperTlovez-1.5.29-source-2026-12-24.tar.gz (无keystore/密码)。未发布, 待真机: 岛出现/变长右簇随动、岛消失回落设置边距、电池不飞出不靠内、返回/箭头/三岛/流畅对照。
+
+### 1.5.30 右簇三状态边距全面审计修复 (2026-12-24, 未发布, 待真机)
+- 真机反馈 1.5.29: 无岛右边距设置没用, 只有无岛恢复正常, 双岛三岛被遮挡不随岛长自适应。
+- 审计公式: baselineTargets(state) 右=-marginRightFor(state)*density (三状态键 none/single/multi 读取保存均正常); 多岛 rightShift=max(zero.right, avoidRight+gap-bounds.left) 钳 min(...,0)+硬屏钳; 单岛 sideCenter 时 gap 居中。
+- 根因三处: ①右避让整段门控 islandSideCenter, 且 islandCentering/sideCenter/expandedAvoid 全假时 early-return zero -- 开关组合不对时双/三岛零避让被遮挡; ②bounds 只量可见叶+250ms 缓存, 岛时信号/5G 被系统隐藏 bounds 缩成电池宽, 避让量算小, 图标回来滑到岛下; ③无岛判定 islandGone 要求 data<1, 过期 data>=2/region 把 marginState 钉在 MULTI, 无岛右边距滑杆不生效。
+- 修法 (仅 ThreeIslandCenter+版本号82): 右避让只要有岛就跑 (单岛 gap 居中仍需 sideCenter, 否则守边距+避让推); early-return 仅 pills 空时; multi 时 bounds 强制新鲜测量; 预留历史最大右簇宽度 maxRightContentWidth, 有效左缘=right-最大宽; pills 空 marginState 立即 NONE。去重/恢复保护/硬钳/返回/隐私/定位箭头未动, 静止零唤醒。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 3m19s。aapt2 1.5.30/82, zipalign 通过, resources.arsc stored。APK 2,797,129字节 SHA256 17e54da2... 快照 snapshots/HyperTlovez-1.5.30-source-2026-12-24.tar.gz (无keystore/密码)。未发布, 待真机: 无岛右边距滑杆立即生效、双/三岛信号5G电池完整不被遮挡随岛长移动、岛消失回落无岛边距、返回/箭头/流畅对照。
+
+### 1.5.31 右簇回归1.5.23方向 (2026-12-24, 未发布, 待真机)
+- 真机反馈 1.5.30: 右电池跟死了一样动画不丝滑, 无岛仍靠内收没停设置边距, 岛滑动时钟/右簇跳变。日志 LSPosed_20261224_221423 无 hypertlovez 诊断行 (DEBUG_DIAG关), 无崩溃证据。
+- 对照 1.5.23 快照 (用户确认 very good): 1.5.27-30 叠的 recovered/deduped 守卫在 settled 时绝对写 baseline+offset 单帧跳变, 且去重条件 offset≈applied 在边距状态变化后失效, 双倍分量水泥化靠内; 1.5.30 预留全宽 effLeft 喂帧硬钳 minRight 单帧拽弹簧状态。
+- 修法回归好版本方向: applyRightOffset 整段恢复 1.5.23 原文 (相对写入+drift采纳, 无 recovered/deduped); bounds 回真实左缘, 避让用 bounds.left (删 effLeft 预留); adoptTargets 改分量死区 (时钟/根目标移动不再拖右目标小步进)。保留: pills空立即 NONE 无岛边距 (1.5.30), 有岛就避让+避让可向原生位旅行随岛长自适应 (1.5.29/30), 硬屏钳/弹簧不变。
+- 构建 Gradle assembleRelease offline 成功 2m48s, aapt2 1.5.31/83。未发布, 待真机: 无岛精确停设置边距、双/三岛随岛长平滑避让不遮挡、动画丝滑不跳不靠内、返回/箭头/流畅对照。
+
+### 1.5.32 定位时隐藏模式图标 (2026-12-26, 未发布, 待真机)
+- 用户确认 1.5.31 右边不乱了 (新基线)。需求: 静音/勿扰模式图标已显示时位置调用, 两图标把时钟挤太靠左 (截图 11:27 静音+位置箭头+返回入口◀抖音, 大R角时钟贴边)。定位期间暂时隐藏模式类图标只显示位置图标, 定位消失后丝滑动画恢复模式图标。改动不得影响其他功能、不得 SystemUI 无限重启。
+- 实现: 独立开关「定位时隐藏模式图标」默认开 (Prefs KEY_LOCATION_SUPPRESS_MODE, 设置页隐私区, 可隔离)。模式槽 zen/volume/mute。自有克隆路径: syncLeftClones 以右原图标 isIconVisible 判定定位活动, updateLeftClone 对模式克隆 show=false, 复用 animateCloneVisibility 200ms 淡出/淡入, 挤压宽度随 fadeTarget 只算一个图标 (时钟目标基本不变)。HyperTweak 路径: updateLocationArrow 调 updateModeSuppressionHt, 模式子项 alpha 淡出后 GONE 并记录, 挤压测量排除被压视图; 定位结束/关开关按右原图标逻辑活动判定恢复 (定位中关掉静音不复活), 淡入恢复。定位全程压制 (不只箭头2秒)。锁屏 kg 克隆不压制 (主栏门控), 有岛隐藏容器 alpha 照常覆盖, 返回入口/右簇/三岛/边距未动。
+- 安全: 无新 hook, reconcile 点触发 (图标事件/1.2s 对账, 无轮询), 不在 layout 增删视图 (仅 visibility/alpha 动画), 全 runCatching, fail-open restoreHtModeViews (restoreImmediate/异常), 幂等。状态矩阵: 无模式+定位 (只位置)、无定位+模式 (模式常显)、模式先定位后 (模式淡出)、定位中开模式 (不出现, 结束淡入)、定位中关模式 (结束不复活)、返回入口存在 (只挤一个图标宽)、锁屏/有岛隐藏 (原行为)、开关关 (双图标原样)。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 2m51s (jdk17-ipv4+hypertweak gradle-home+gradle-9.8.1)。aapt2 1.5.32/84, 证书 298487d9 与 1.5.31 逐字一致, zipalign -c 通过, resources.arsc stored, dex 含 suppress 键/IXposedService。APK 2,802,081字节 SHA256 df9e4623... 快照 snapshots/HyperTlovez-1.5.32-source-2026-12-26.tar.gz (无keystore/密码), 1.5.31 基线快照同日补存。未发布, 待真机: 静音+定位只剩位置、结束静音丝滑回来、返回入口时时钟不贴边、定位中开关静音/勿扰、关开关双显、锁屏/有岛、流畅对照 1.5.31。
+
+### 1.5.33 定位箭头/模式图标同步展开 (2026-12-26, 未发布, 待真机)
+- 用户确认 1.5.32 功能走通, 需优化录屏两点: iOS定位箭头先在远处出现才把时钟挤开不连贯; 位置图标消失后静音类模式图标恢复太突然生硬。日志 LSPosed_20261226_184912 诊断开关关、无箭头时序行, 18:42 SystemUI 退出为装后重启时段, 未见相关崩溃证据。
+- 根因: 挤压宽度二值计数。箭头/克隆一出现即占满盒宽且在最终位置淡入, 时钟弹簧后追; HT模式恢复 VISIBLE 即全宽计数、alpha 单独淡入, 宽度瞬间占满。
+- 实现: 统一 340ms reveal fraction 驱动 alpha、scale(0.72→1)、向时钟侧一盒宽的 emergence translation 与挤压宽度贡献 (自有克隆/HT模式/定位箭头同曲线 AccelerateDecelerate)。箭头首帧 fraction0 贴时钟侧不可见, 随 fraction 增长从时钟旁平滑挤出, 时钟同步让位; 定位入场模式 fraction 1→0 与箭头/位置 0→1 同步交接总宽度连续; 定位结束模式以淡入+展开恢复。RTL 镜像。首帧状态采纳不动画; 动画关闭时瞬时落位; 无新 hook, 不在 layout 增删 (箭头既有 addView 不变), animator 更新只 geometryDirty+schedule (32ms 几何地板), fail-open 清理 pose。返回/右簇/三岛/边距/定位2秒换系统图标逻辑未动。
+- 状态矩阵: 无模式开定位 (箭头挤出)、静音/勿扰中开定位 (模式收缩/箭头展开交接)、定位结束 (模式展开恢复)、定位中开关模式 (结束按逻辑状态)、返回入口存在、锁屏/有岛隐藏、关抑制开关双显、动画关闭瞬时。
+- 构建: Gradle assembleRelease --offline --no-daemon 成功 3m05s (jdk17-ipv4+hypertweak gradle-home+gradle-9.8.1)。aapt2 1.5.33/85, 证书 298487d9 与 1.5.32 逐字一致, zipalign -c 通过, resources.arsc stored, dex 含 privacy-reveal/mode-suppression-reveal/ios-location-arrow-reveal/IXposedService。APK 2,805,017字节 SHA256 10effedd... 快照 snapshots/HyperTlovez-1.5.33-source-2026-12-26.tar.gz (无keystore/密码)。未发布, 待真机: 开地图箭头是否从时钟旁同步挤出、静音交接/恢复是否丝滑、返回入口/锁屏/有岛/流畅对照 1.5.32。
+
+### 1.5.34 系统位置图标重叠修复+功耗审计 (2026-12-26, 未发布, 待真机)
+- 用户确认 1.5.33 静音恢复动画不错保留; bug: 无蓝底系统位置图标与时间重叠没挤开时钟, 蓝箭头挤开动画奇怪。日志 LSPosed_20261226_190706 诊断关。
+- 根因: hideLocSystemIcon 取消克隆 reveal animator 时 privacyRevealFractions 冻结在中间值; 箭头2秒交接后 measure 读该陈旧分数, 挤压宽度不足, 系统图标压时钟。修: hide/restore 时分数钉1+原生pose; measure 中 fadeTarget=true 且无 animator 恒全宽; 交接 fade 期间挤压预算保持满格, 系统图标以分数1接续。箭头入场: emergence 位移一盒宽->0.45盒、scale 0.72->0.85 起, reveal 期间挤压弹簧刚度400->900 (omega20->30) 跟随分数不滞后。
+- 功耗审计 (performance-audit.md 两轮): 无轮询/无开机自启 receiver (manifest 仅 secret code); 帧循环 settled 后停 (stableFrames+MAX_LOOP), 几何32/64ms地板, 隐私 reconcile 1.2s 签名门控, 容器扫描500ms节流+缓存, 返回跟踪40ms节流+350ms settle one-shot, 箭头2s one-shot。优化: reconcile 路径 listOf/setOf 分配改常量 LOCATION_SLOTS/预建单槽 set。静止零唤醒不变。
+- 构建 Gradle assembleRelease offline 成功3m04s, aapt2 1.5.34/86, zipalign通过, arsc stored。APK 2,805,893字节 SHA256 3770794a... 快照 snapshots/HyperTlovez-1.5.34-source-2026-12-26.tar.gz。未发布, 待真机: 系统位置图标阶段不重叠、蓝箭头入场连贯、静音恢复保持、流畅/发热对照。
+
+### 1.5.35 位置图标原位淡出 (2026-12-26, 未发布, 待真机)
+- 用户真 iOS 录屏: 位置隐私图标消失在原位渐渐淡出, 再显示其他图标, 不是往右滑走。日志 LSPosed_20261226_192100 无 hypertlovez/FATAL 证据。
+- 根因: 退出时两股右移叠加 -- 模式图标恢复 VISIBLE 在 LinearLayout 里把位置图标 layout 推右一盒, 挤压宽度 fraction 下降又让容器/时钟弹簧右移回收, 旧退出 pose 只反向 0.45 盒, 净右滑。
+- 修法: 退出专用 pose (privacyExitCounterPx): 反向补偿 max(进入图标 layout 推力, 挤压释放量 (1-f)*盒宽), alpha+轻微缩放 0.92->1 原位淡出, fraction 同曲线驱动挤压回收, 时钟平滑回位不跳; 模式图标淡入展开与之同曲线衔接 (总宽度连续)。自有克隆/箭头阶段定位结束 (箭头原位淡出不再瞬间移除, generation 守卫, 定位重现取消退出)/HyperTweak 路径 (模式恢复时对仍在淡出的 HT 位置子项反向补偿一盒, 淡完/再压制时清) 三路覆盖。入场 emergence、静音恢复、系统图标满格接续不重叠、返回/右簇/三岛未动; 无新 hook/轮询, fail-open 清补偿不留偏移残留。
+- 构建 Gradle assembleRelease offline 成功 3m10s, aapt2 1.5.35/87, 证书 298487d9 与 1.5.34 逐字一致, zipalign 通过, arsc stored。APK 2,809,805字节 SHA256 9222c665... 快照 snapshots/HyperTlovez-1.5.35-source-2026-12-26.tar.gz (无keystore/密码)。未发布, 待真机: 定位结束位置图标原位淡出不右滑、静音/勿扰随后淡入展开、时钟回收不跳、箭头阶段关定位原位淡出、入场/交接/锁屏/有岛/流畅对照 1.5.34。

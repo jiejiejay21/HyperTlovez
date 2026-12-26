@@ -28,6 +28,19 @@ object Prefs {
     // the keyguard manager block list. Off: lockscreen follows
     // the scope exactly as before (HOME_LOCK renders clones).
     const val KEY_PRIVACY_LOCK_HIDE = "hypertlovez_privacy_lock_hide"
+    // 1.5.24 iOS location arrow: location starts -> blue disc
+    // + white arrow ~2.5s -> plain arrow stays, replacing the
+    // system location icon until location ends. Default ON
+    // (explicit user request); inert unless a left-moved
+    // location icon exists (own left-move or HyperTweak's).
+    const val KEY_IOS_LOCATION_ARROW = "hypertlovez_ios_location_arrow"
+    // 1.5.32 location suppresses mode icons: while location is
+    // active, zen/volume/mute left-moved icons hide so only the
+    // location icon squeezes the clock; they fade back smoothly
+    // when location ends. Default ON (explicit user request);
+    // independent switch isolates it from the arrow feature.
+    const val KEY_LOCATION_SUPPRESS_MODE =
+        "hypertlovez_location_suppress_mode"
     const val LEFT_MODE_OFF = 0
     const val LEFT_MODE_HOME = 1
     const val LEFT_MODE_HOME_LOCK = 2
@@ -89,8 +102,6 @@ object Prefs {
         return mode to icons
     }
     const val KEY_SHOW_FULL_LABEL = "hypertlovez_show_full_label"
-    const val KEY_PREDICTIVE_ANIMATION = "hypertlovez_predictive_animation"
-    const val KEY_PREDICTIVE_STRENGTH_DP = "hypertlovez_predictive_strength_dp"
     const val KEY_SIDE_MARGIN_LEFT_DP = "hypertlovez_side_margin_left_dp"
     const val KEY_SIDE_MARGIN_RIGHT_DP = "hypertlovez_side_margin_right_dp"
     // 1.2.3: margins split by island-count state (none/single/multi).
@@ -148,13 +159,15 @@ object Prefs {
     // Privacy icon left-move (1.4.5, user feedback): our own
     // implementation moving zen/alarm/mute/... system icons to
     // the right of the clock, following the clock's translationX
-    // component so squeeze/margins/predictive bounce never
+    // component so squeeze/margins never
     // misalign them. Default OFF: users who already left-move
     // with HyperTweak/米客 must turn that off first, otherwise
     // two modules fight over the same icons. Margin is the gap
     // between clock and the icon container (-8..24dp, 0 native).
     const val DEFAULT_PRIVACY_LEFT_MOVE = false
     const val DEFAULT_PRIVACY_LOCK_HIDE = true
+    const val DEFAULT_IOS_LOCATION_ARROW = true
+    const val DEFAULT_LOCATION_SUPPRESS_MODE = true
     const val DEFAULT_PRIVACY_LEFT_MARGIN_DP = 0
     const val MIN_PRIVACY_LEFT_MARGIN_DP = -8
     const val MAX_PRIVACY_LEFT_MARGIN_DP = 24
@@ -164,16 +177,6 @@ object Prefs {
     // first 3 characters + "…"); on shows the complete app name,
     // with the entry widening / font shrinking to fit.
     const val DEFAULT_SHOW_FULL_LABEL = false
-
-    // Predictive animation (1.3.3, HyperIsland author suggestion):
-    // while swiping the island, clock/right icons bounce a little
-    // in the swipe direction even when island width does not
-    // change, then spring back on release. Strength is the maximum
-    // bounce amplitude in dp (default 6dp, slider 0-12dp).
-    const val DEFAULT_PREDICTIVE_ANIMATION = true
-    const val DEFAULT_PREDICTIVE_STRENGTH_DP = 8
-    const val MIN_PREDICTIVE_STRENGTH_DP = 0
-    const val MAX_PREDICTIVE_STRENGTH_DP = 12
 
     // Status-bar side margins (1.2.2): how far the side-centred
     // clock / right icons pull in from the pure gap midpoint toward
@@ -294,6 +297,14 @@ object Prefs {
     var privacyLockHide: Boolean = DEFAULT_PRIVACY_LOCK_HIDE
         private set
 
+    @Volatile
+    var iosLocationArrow: Boolean = DEFAULT_IOS_LOCATION_ARROW
+        private set
+
+    @Volatile
+    var locationSuppressMode: Boolean = DEFAULT_LOCATION_SUPPRESS_MODE
+        private set
+
     /** Slots selected by the per-icon toggles, in option order. */
     fun selectedLeftSlots(): List<String> =
         LEFT_ICON_OPTIONS.flatMapIndexed { i, option ->
@@ -306,14 +317,6 @@ object Prefs {
 
     @Volatile
     var showFullLabel: Boolean = DEFAULT_SHOW_FULL_LABEL
-        private set
-
-    @Volatile
-    var predictiveAnimation: Boolean = DEFAULT_PREDICTIVE_ANIMATION
-        private set
-
-    @Volatile
-    var predictiveStrengthDp: Int = DEFAULT_PREDICTIVE_STRENGTH_DP
         private set
 
     @Volatile
@@ -400,6 +403,14 @@ object Prefs {
         val newPrivacyLockHide = runCatching {
             prefs.getBoolean(KEY_PRIVACY_LOCK_HIDE, DEFAULT_PRIVACY_LOCK_HIDE)
         }.getOrDefault(DEFAULT_PRIVACY_LOCK_HIDE)
+        val newIosLocationArrow = runCatching {
+            prefs.getBoolean(KEY_IOS_LOCATION_ARROW, DEFAULT_IOS_LOCATION_ARROW)
+        }.getOrDefault(DEFAULT_IOS_LOCATION_ARROW)
+        val newLocationSuppressMode = runCatching {
+            prefs.getBoolean(
+                KEY_LOCATION_SUPPRESS_MODE, DEFAULT_LOCATION_SUPPRESS_MODE,
+            )
+        }.getOrDefault(DEFAULT_LOCATION_SUPPRESS_MODE)
         val newPrivacyLeftMargin = runCatching {
             prefs.getInt(
                 KEY_PRIVACY_LEFT_MARGIN_DP, DEFAULT_PRIVACY_LEFT_MARGIN_DP,
@@ -409,13 +420,6 @@ object Prefs {
         val newShowFullLabel = runCatching {
             prefs.getBoolean(KEY_SHOW_FULL_LABEL, DEFAULT_SHOW_FULL_LABEL)
         }.getOrDefault(DEFAULT_SHOW_FULL_LABEL)
-        val newPredictiveAnimation = runCatching {
-            prefs.getBoolean(KEY_PREDICTIVE_ANIMATION, DEFAULT_PREDICTIVE_ANIMATION)
-        }.getOrDefault(DEFAULT_PREDICTIVE_ANIMATION)
-        val newPredictiveStrength = runCatching {
-            prefs.getInt(KEY_PREDICTIVE_STRENGTH_DP, DEFAULT_PREDICTIVE_STRENGTH_DP)
-        }.getOrDefault(DEFAULT_PREDICTIVE_STRENGTH_DP)
-            .coerceIn(MIN_PREDICTIVE_STRENGTH_DP, MAX_PREDICTIVE_STRENGTH_DP)
         val (newMarginLeft, newMarginRight) = readMargins(prefs)
         val changed = newEnabled != enabled || newOffset != offsetYDp ||
             newSize != sizePercent || newHapticEnabled != hapticEnabled ||
@@ -429,9 +433,9 @@ object Prefs {
             !newPrivacyLeftIcons.contentEquals(privacyLeftIcons) ||
             newPrivacyLeftMargin != privacyLeftMarginDp ||
             newPrivacyLockHide != privacyLockHide ||
+            newIosLocationArrow != iosLocationArrow ||
+            newLocationSuppressMode != locationSuppressMode ||
             newShowFullLabel != showFullLabel ||
-            newPredictiveAnimation != predictiveAnimation ||
-            newPredictiveStrength != predictiveStrengthDp ||
             !newMarginLeft.contentEquals(marginLeftDp) ||
             !newMarginRight.contentEquals(marginRightDp)
         enabled = newEnabled
@@ -448,9 +452,9 @@ object Prefs {
         privacyLeftIcons = newPrivacyLeftIcons
         privacyLeftMarginDp = newPrivacyLeftMargin
         privacyLockHide = newPrivacyLockHide
+        iosLocationArrow = newIosLocationArrow
+        locationSuppressMode = newLocationSuppressMode
         showFullLabel = newShowFullLabel
-        predictiveAnimation = newPredictiveAnimation
-        predictiveStrengthDp = newPredictiveStrength
         marginLeftDp = newMarginLeft
         marginRightDp = newMarginRight
         if (notify && changed) {

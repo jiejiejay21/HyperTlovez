@@ -93,13 +93,11 @@ class MainActivity : Activity() {
     private lateinit var privacyLeftMoveBlock: LinearLayout
     private lateinit var privacyLeftModeValue: TextView
     private lateinit var privacyLockHideSwitch: IosSwitch
+    private lateinit var iosLocationArrowSwitch: IosSwitch
+    private lateinit var locationSuppressModeSwitch: IosSwitch
     private var privacyLeftIconSwitches: List<IosSwitch> = emptyList()
     private lateinit var privacyLeftMarginSlider: IosSlider
     private lateinit var privacyLeftMarginValue: TextView
-    private lateinit var predictiveSwitch: IosSwitch
-    private lateinit var predictiveBlock: LinearLayout
-    private lateinit var predictiveSlider: IosSlider
-    private lateinit var predictiveValue: TextView
     private lateinit var sideMarginBlock: LinearLayout
     private lateinit var marginLeftSlider: IosSlider
     private lateinit var marginLeftValue: TextView
@@ -134,8 +132,8 @@ class MainActivity : Activity() {
     private var curPrivacyLeftIcons = Prefs.defaultLeftIcons()
     private var curPrivacyLeftMargin = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP
     private var curPrivacyLockHide = Prefs.DEFAULT_PRIVACY_LOCK_HIDE
-    private var curPredictive = Prefs.DEFAULT_PREDICTIVE_ANIMATION
-    private var curPredictiveStrength = Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP
+    private var curIosLocationArrow = Prefs.DEFAULT_IOS_LOCATION_ARROW
+    private var curLocationSuppressMode = Prefs.DEFAULT_LOCATION_SUPPRESS_MODE
     // 1.2.3: per island-count state (none/single/multi) margins.
     private var curMarginLeft = Prefs.DEFAULT_MARGIN_LEFT_DP.copyOf()
     private var curMarginRight = Prefs.DEFAULT_MARGIN_RIGHT_DP.copyOf()
@@ -217,13 +215,13 @@ class MainActivity : Activity() {
             privacyLockHide = localPrefs.getBoolean(
                 Prefs.KEY_PRIVACY_LOCK_HIDE, Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
             ),
-            predictive = localPrefs.getBoolean(
-                Prefs.KEY_PREDICTIVE_ANIMATION,
-                Prefs.DEFAULT_PREDICTIVE_ANIMATION,
+            iosLocationArrow = localPrefs.getBoolean(
+                Prefs.KEY_IOS_LOCATION_ARROW,
+                Prefs.DEFAULT_IOS_LOCATION_ARROW,
             ),
-            predictiveStrength = localPrefs.getInt(
-                Prefs.KEY_PREDICTIVE_STRENGTH_DP,
-                Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP,
+            locationSuppressMode = localPrefs.getBoolean(
+                Prefs.KEY_LOCATION_SUPPRESS_MODE,
+                Prefs.DEFAULT_LOCATION_SUPPRESS_MODE,
             ),
             marginLeft = Prefs.readMargins(localPrefs).first,
             marginRight = Prefs.readMargins(localPrefs).second,
@@ -306,8 +304,7 @@ class MainActivity : Activity() {
             curHapticEnabled, curHapticStrength, curThreeIslandCenter,
             curIslandSideCenter, curHidePrivacy, curPrivacyStatusBarOnly,
             curPrivacyLeftMode, curPrivacyLeftIcons, curPrivacyLeftMargin,
-            curPrivacyLockHide,
-            curPredictive, curPredictiveStrength,
+            curPrivacyLockHide, curIosLocationArrow, curLocationSuppressMode,
             curMarginLeft, curMarginRight,
             animatePreview = false,
         )
@@ -438,20 +435,6 @@ class MainActivity : Activity() {
                             Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
                         ),
                     )
-                    .putBoolean(
-                        Prefs.KEY_PREDICTIVE_ANIMATION,
-                        localPrefs.getBoolean(
-                            Prefs.KEY_PREDICTIVE_ANIMATION,
-                            Prefs.DEFAULT_PREDICTIVE_ANIMATION,
-                        ),
-                    )
-                    .putInt(
-                        Prefs.KEY_PREDICTIVE_STRENGTH_DP,
-                        localPrefs.getInt(
-                            Prefs.KEY_PREDICTIVE_STRENGTH_DP,
-                            Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP,
-                        ),
-                    )
                     .also { editor ->
                         val (left, right) = Prefs.readMargins(localPrefs)
                         for (state in 0..2) {
@@ -505,13 +488,13 @@ class MainActivity : Activity() {
                         Prefs.KEY_PRIVACY_LOCK_HIDE,
                         Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
                     ),
-                    predictive = prefs.getBoolean(
-                        Prefs.KEY_PREDICTIVE_ANIMATION,
-                        Prefs.DEFAULT_PREDICTIVE_ANIMATION,
+                    iosLocationArrow = prefs.getBoolean(
+                        Prefs.KEY_IOS_LOCATION_ARROW,
+                        Prefs.DEFAULT_IOS_LOCATION_ARROW,
                     ),
-                    predictiveStrength = prefs.getInt(
-                        Prefs.KEY_PREDICTIVE_STRENGTH_DP,
-                        Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP,
+                    locationSuppressMode = prefs.getBoolean(
+                        Prefs.KEY_LOCATION_SUPPRESS_MODE,
+                        Prefs.DEFAULT_LOCATION_SUPPRESS_MODE,
                     ),
                     marginLeft = Prefs.readMargins(prefs).first,
                     marginRight = Prefs.readMargins(prefs).second,
@@ -551,8 +534,8 @@ class MainActivity : Activity() {
         privacyLeftIcons: BooleanArray = Prefs.defaultLeftIcons(),
         privacyLeftMargin: Int = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
         privacyLockHide: Boolean = Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
-        predictive: Boolean = Prefs.DEFAULT_PREDICTIVE_ANIMATION,
-        predictiveStrength: Int = Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP,
+        iosLocationArrow: Boolean = Prefs.DEFAULT_IOS_LOCATION_ARROW,
+        locationSuppressMode: Boolean = Prefs.DEFAULT_LOCATION_SUPPRESS_MODE,
         marginLeft: IntArray = Prefs.DEFAULT_MARGIN_LEFT_DP,
         marginRight: IntArray = Prefs.DEFAULT_MARGIN_RIGHT_DP,
         animatePreview: Boolean = true,
@@ -584,10 +567,8 @@ class MainActivity : Activity() {
             Prefs.MAX_PRIVACY_LEFT_MARGIN_DP,
         )
         curPrivacyLockHide = privacyLockHide
-        curPredictive = predictive
-        curPredictiveStrength = predictiveStrength.coerceIn(
-            Prefs.MIN_PREDICTIVE_STRENGTH_DP, Prefs.MAX_PREDICTIVE_STRENGTH_DP,
-        )
+        curIosLocationArrow = iosLocationArrow
+        curLocationSuppressMode = locationSuppressMode
         curMarginLeft = IntArray(3) { state ->
             marginLeft.getOrElse(state) { Prefs.DEFAULT_MARGIN_LEFT_DP[state] }
                 .coerceIn(Prefs.MIN_SIDE_MARGIN_DP, Prefs.MAX_LEFT_MARGIN_DP)
@@ -618,6 +599,12 @@ class MainActivity : Activity() {
         privacyLockHideSwitch.setChecked(
             curPrivacyLockHide, animate = hasAppliedOnce,
         )
+        iosLocationArrowSwitch.setChecked(
+            curIosLocationArrow, animate = hasAppliedOnce,
+        )
+        locationSuppressModeSwitch.setChecked(
+            curLocationSuppressMode, animate = hasAppliedOnce,
+        )
         privacyLeftIconSwitches.forEachIndexed { i, sw ->
             sw.setChecked(curPrivacyLeftIcons[i], animate = hasAppliedOnce)
             // Per-icon selection also drives lock-hide, so it
@@ -632,12 +619,6 @@ class MainActivity : Activity() {
             curPrivacyLeftMove, curPrivacyLeftMargin,
             animate = animatePreview && hasAppliedOnce,
         )
-        predictiveSwitch.setChecked(curPredictive, animate = hasAppliedOnce)
-        predictiveSlider.setValue(curPredictiveStrength)
-        predictiveValue.text = predictiveText(curPredictiveStrength)
-        predictiveBlock.alpha = if (curPredictive) 1f else 0.35f
-        predictiveSlider.isEnabled = curPredictive
-        preview.setPredictive(curPredictive, curPredictiveStrength, animate = false)
         preview.setHidePrivacy(curHidePrivacy, animate = animatePreview && hasAppliedOnce)
         refreshMarginControls()
         // Margins are a resident baseline: always adjustable.
@@ -680,8 +661,8 @@ class MainActivity : Activity() {
         privacyLeftIcons: BooleanArray,
         privacyLeftMargin: Int,
         privacyLockHide: Boolean,
-        predictive: Boolean,
-        predictiveStrength: Int,
+        iosLocationArrow: Boolean,
+        locationSuppressMode: Boolean,
         marginLeft: IntArray,
         marginRight: IntArray,
     ) {
@@ -710,8 +691,8 @@ class MainActivity : Activity() {
             }
             .putInt(Prefs.KEY_PRIVACY_LEFT_MARGIN_DP, privacyLeftMargin)
             .putBoolean(Prefs.KEY_PRIVACY_LOCK_HIDE, privacyLockHide)
-            .putBoolean(Prefs.KEY_PREDICTIVE_ANIMATION, predictive)
-            .putInt(Prefs.KEY_PREDICTIVE_STRENGTH_DP, predictiveStrength)
+            .putBoolean(Prefs.KEY_IOS_LOCATION_ARROW, iosLocationArrow)
+            .putBoolean(Prefs.KEY_LOCATION_SUPPRESS_MODE, locationSuppressMode)
             .also { editor ->
                 for (state in 0..2) {
                     editor.putInt(Prefs.KEY_MARGIN_LEFT_DP[state], marginLeft[state])
@@ -749,8 +730,8 @@ class MainActivity : Activity() {
             }
             ?.putInt(Prefs.KEY_PRIVACY_LEFT_MARGIN_DP, privacyLeftMargin)
             ?.putBoolean(Prefs.KEY_PRIVACY_LOCK_HIDE, privacyLockHide)
-            ?.putBoolean(Prefs.KEY_PREDICTIVE_ANIMATION, predictive)
-            ?.putInt(Prefs.KEY_PREDICTIVE_STRENGTH_DP, predictiveStrength)
+            ?.putBoolean(Prefs.KEY_IOS_LOCATION_ARROW, iosLocationArrow)
+            ?.putBoolean(Prefs.KEY_LOCATION_SUPPRESS_MODE, locationSuppressMode)
             ?.also { editor ->
                 for (state in 0..2) {
                     editor.putInt(Prefs.KEY_MARGIN_LEFT_DP[state], marginLeft[state])
@@ -769,8 +750,7 @@ class MainActivity : Activity() {
             curThreeIslandCenter, curIslandSideCenter,
             curHidePrivacy, curPrivacyStatusBarOnly,
             curPrivacyLeftMode, curPrivacyLeftIcons, curPrivacyLeftMargin,
-            curPrivacyLockHide,
-            curPredictive, curPredictiveStrength,
+            curPrivacyLockHide, curIosLocationArrow, curLocationSuppressMode,
             curMarginLeft, curMarginRight,
         )
 
@@ -823,13 +803,6 @@ class MainActivity : Activity() {
             "$margin dp · 默认"
         } else {
             "$margin dp"
-        }
-
-    private fun predictiveText(strength: Int): String =
-        if (strength == Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP) {
-            "$strength dp · 默认"
-        } else {
-            "$strength dp"
         }
 
     private fun marginText(margin: Int, state: Int): String =
@@ -1020,7 +993,7 @@ class MainActivity : Activity() {
             palette, "状态栏返回", "跨应用跳转后的返回入口：开关、完整包名、大小、位移与震动",
         )
         val islandRoot = subPageRoot(
-            palette, "超级岛", "双岛/三岛居中、岛两侧内容居中与滑动预测动画",
+            palette, "超级岛", "双岛/三岛居中、岛两侧内容居中",
         )
         val marginRoot = subPageRoot(
             palette, "边距布局", "无岛 / 单岛 / 双岛+ 三套左右边距，独立保存、自动切换",
@@ -1365,8 +1338,8 @@ class MainActivity : Activity() {
         leftMoveTexts.addView(label("图标左置", 17f, palette.text, weight = 600))
         leftMoveTexts.addView(
             label(
-                "将选中的图标移到时钟右侧，并跟随时钟挤压、边距与" +
-                    "预测动画一起位移，不再错位；有岛时配合下方隐藏" +
+                "将选中的图标移到时钟右侧，并跟随时钟挤压与边距" +
+                    "一起位移，不再错位；有岛时配合下方隐藏" +
                     "自动淡出。开启前请先关掉 HyperTweak、米客等其他" +
                     "模块的同类图标左移，避免两个模块抢同一批图标。" +
                     "找不到图标容器时不移动、不影响其他功能",
@@ -1424,7 +1397,7 @@ class MainActivity : Activity() {
         privacyLeftMoveBlock.addView(
             label(
                 "移走的图标会从右侧隐藏，显示在时钟右边的容器里，" +
-                    "跟随时钟挤压、边距与预测动画一起位移；" +
+                    "跟随时钟挤压与边距一起位移；" +
                     "选「主屏状态栏」时锁屏不左移，" +
                     "选「主屏和锁屏」时两边都左移" +
                     "（锁屏隐藏开启时锁屏一律不显示）",
@@ -1471,6 +1444,79 @@ class MainActivity : Activity() {
         lockHideRow.addView(privacyLockHideSwitch)
         privacyLeftMoveBlock.addView(divider(palette))
         privacyLeftMoveBlock.addView(lockHideRow)
+        privacyLeftMoveBlock.addView(divider(palette))
+        // 1.5.25 iOS location arrow (default on): location use
+        // starts -> plain arrow ~2s -> arrow disappears and the
+        // system location icon shows. Needs a left-moved
+        // location icon (ours or HyperTweak's).
+        val locArrowRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        val locArrowTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+            )
+        }
+        locArrowTexts.addView(
+            label("iOS 定位箭头", 17f, palette.text, weight = 600),
+        )
+        locArrowTexts.addView(
+            label(
+                "调用位置信息时，时钟旁先出现约 2 秒 iOS 定位箭头" +
+                    "（跟随状态栏反色，时钟同步挤压让位），随后箭头消失、" +
+                    "显示系统自带的位置隐私图标；定位结束重置，下次定位再播。" +
+                    "需要定位图标已左置（本模块图标左置或 HyperTweak 左移均可），" +
+                    "没左置时不生效、不影响其他功能",
+                13f, palette.secondary,
+            ).apply { setPadding(0, dp(3), dp(12), 0) },
+        )
+        iosLocationArrowSwitch = IosSwitch(this, palette).apply {
+            contentDescription = "iOS 定位箭头开关"
+            onCheckedChange = { checked ->
+                curIosLocationArrow = checked
+                if (!applyingRemote) saveCurrent()
+            }
+        }
+        locArrowRow.addView(locArrowTexts)
+        locArrowRow.addView(iosLocationArrowSwitch)
+        privacyLeftMoveBlock.addView(locArrowRow)
+        privacyLeftMoveBlock.addView(divider(palette))
+        // 1.5.32: location suppresses mode icons (default on).
+        val suppressRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        val suppressTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f,
+            )
+        }
+        suppressTexts.addView(
+            label("定位时隐藏模式图标", 17f, palette.text, weight = 600),
+        )
+        suppressTexts.addView(
+            label(
+                "静音、勿扰图标显示时若位置被调用，先暂时隐藏模式图标、" +
+                    "只显示位置图标，避免两个图标把时钟挤太开；" +
+                    "定位结束后模式图标丝滑恢复显示",
+                13f, palette.secondary,
+            ).apply { setPadding(0, dp(3), dp(12), 0) },
+        )
+        locationSuppressModeSwitch = IosSwitch(this, palette).apply {
+            contentDescription = "定位时隐藏模式图标开关"
+            onCheckedChange = { checked ->
+                curLocationSuppressMode = checked
+                if (!applyingRemote) saveCurrent()
+            }
+        }
+        suppressRow.addView(suppressTexts)
+        suppressRow.addView(locationSuppressModeSwitch)
+        privacyLeftMoveBlock.addView(suppressRow)
         privacyLeftMoveBlock.addView(divider(palette))
         privacyLeftMoveBlock.addView(
             sliderRow(
@@ -1557,57 +1603,6 @@ class MainActivity : Activity() {
         privacyStatusBarOnlyRow.addView(privacyOnlyTexts)
         privacyStatusBarOnlyRow.addView(privacyStatusBarOnlySwitch)
         privacyCard.addView(privacyStatusBarOnlyRow)
-        islandCard.addView(divider(palette))
-        // Predictive animation (1.3.3): swipe bounce for the sides.
-        val predictiveRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-        val predictiveTexts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        predictiveTexts.addView(label("预测动画", 17f, palette.text, weight = 600))
-        predictiveTexts.addView(
-            label(
-                "滑动超级岛时，时钟与信号/电量朝滑动方向轻轻弹一下、松手弹簧回弹；" +
-                    "三岛宽度不变时也生效，不只是布局变了组件才动。" +
-                    "只观察滑动、不改手势，与居中、边距、隐私隐藏共存",
-                13f, palette.secondary,
-            ).apply { setPadding(0, dp(3), dp(12), 0) },
-        )
-        predictiveSwitch = IosSwitch(this, palette).apply {
-            contentDescription = "预测动画开关"
-        }
-        predictiveRow.addView(predictiveTexts)
-        predictiveRow.addView(predictiveSwitch)
-        islandCard.addView(predictiveRow)
-        predictiveBlock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        islandCard.addView(predictiveBlock)
-        predictiveValue = label(
-            predictiveText(Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP),
-            15f, palette.accent, weight = 600,
-        )
-        predictiveSlider = IosSlider(
-            this, palette,
-            min = Prefs.MIN_PREDICTIVE_STRENGTH_DP,
-            max = Prefs.MAX_PREDICTIVE_STRENGTH_DP,
-            defaultValue = Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP,
-        )
-        predictiveBlock.addView(
-            sliderRow(
-                palette,
-                title = "预测动画强度",
-                subtitle = "滑动时两侧最大弹动幅度（0–12dp），默认 6dp；拖动时预览会演示回弹",
-                valueView = predictiveValue,
-                slider = predictiveSlider,
-                minLabel = "${Prefs.MIN_PREDICTIVE_STRENGTH_DP} dp",
-                maxLabel = "${Prefs.MAX_PREDICTIVE_STRENGTH_DP} dp",
-            ),
-        )
 
         // Status-bar side margins (1.2.2; 1.2.3 per island-count
         // state): segmented selector switches which state's pair the
@@ -2104,11 +2099,6 @@ class MainActivity : Activity() {
         val islandParts = mutableListOf<String>()
         islandParts += if (curThreeIslandCenter) "居中开" else "居中关"
         islandParts += if (curIslandSideCenter) "两侧居中开" else "两侧居中关"
-        islandParts += if (curPredictive) {
-            "预测动画 ${curPredictiveStrength}dp"
-        } else {
-            "预测动画关"
-        }
         categorySummaries[1].text = islandParts.joinToString(" · ")
         categorySummaries[2].text =
             "无岛 ${curMarginLeft[0]}/${curMarginRight[0]} · " +
@@ -2336,15 +2326,6 @@ class MainActivity : Activity() {
         featureCard.addView(
             featureRow(
                 palette,
-                title = "预测动画",
-                subtitle = "滑动超级岛时时钟与信号/电量同向轻弹、松手回弹，强度可调",
-                badge = "已上线",
-            ),
-        )
-        featureCard.addView(divider(palette))
-        featureCard.addView(
-            featureRow(
-                palette,
                 title = "隐藏桌面图标",
                 subtitle = "隐藏桌面图标，仍可从 LSPosed 列表或拨号盘暗号 *#*#HYPERTLOVEZ#*#* 打开",
                 badge = "已上线",
@@ -2381,15 +2362,12 @@ class MainActivity : Activity() {
                     "三套独立保存、自动切换，没岛时两侧停在无岛边距位置。" +
                     "与上面两个功能共存。\n\n" +
                     "「隐私图标左移」：把勿扰、闹钟、静音等系统图标移到" +
-                    "时钟右侧，跟随时钟挤压、边距与预测动画一起位移、" +
+                    "时钟右侧，跟随时钟挤压与边距一起位移、" +
                     "不錯位，边距 -8–24dp 可调；默认关闭，开启前请关掉" +
                     "其他模块的同类左移。\n\n" +
                     "「有岛时隐藏隐私图标」：单岛、双岛/三岛时淡出时钟旁" +
                     "左移的静音、勿扰等隐私图标，避免与时钟重叠，没岛时" +
                     "自动显示；可选择只隐藏状态栏、控制中心顶部依然显示。\n\n" +
-                    "「预测动画」：滑动超级岛时，时钟与信号/电量朝滑动方向" +
-                    "轻轻弹一下、松手弹簧回弹，三岛宽度不变时也生效；" +
-                    "独立开关、强度可调，只观察滑动不改手势。\n\n" +
                     "后续功能会持续添加，敬请期待。\n\n" +
                     "致谢：「隐私图标左移」的克隆机制适配自开源项目 " +
                     "HyperTweak（TakeKazeX/HyperTweak，GPL-3.0）；" +
@@ -2840,22 +2818,6 @@ class MainActivity : Activity() {
             privacyLeftMarginValue.text = privacyLeftMarginText(value)
             preview.setPrivacyLeftMove(curPrivacyLeftMove, value, animate = false)
             if (fromUser && !applyingRemote) saveCurrentThrottled()
-        }
-        predictiveSwitch.onCheckedChange = { checked ->
-            curPredictive = checked
-            predictiveBlock.animate()
-                .alpha(if (checked) 1f else 0.35f).setDuration(220).start()
-            predictiveSlider.isEnabled = checked
-            preview.setPredictive(checked, curPredictiveStrength, animate = checked)
-            if (!applyingRemote) saveCurrent()
-        }
-        predictiveSlider.onValueChange = { value, fromUser ->
-            curPredictiveStrength = value
-            predictiveValue.text = predictiveText(value)
-            if (fromUser) {
-                preview.setPredictive(curPredictive, value, animate = true)
-                if (!applyingRemote) saveCurrentThrottled()
-            }
         }
         marginLeftSlider.onValueChange = { value, fromUser ->
             curMarginLeft[curMarginState] = value
@@ -3544,12 +3506,6 @@ internal class PreviewView(
     private var leftMoveFrac = 0f
     private var leftMoveMarginDp = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP
     private var leftMoveAnimator: ValueAnimator? = null
-    // Predictive bounce demo (1.3.3): signed dp offset applied to
-    // clock + right icons together, springs back to exactly 0.
-    private var predictiveEnabled = true
-    private var predictiveStrengthDp = Prefs.DEFAULT_PREDICTIVE_STRENGTH_DP
-    private var predictiveOffsetDp = 0f
-    private var predictiveAnimator: ValueAnimator? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val clipPath = Path()
 
@@ -3654,36 +3610,6 @@ internal class PreviewView(
         } else {
             leftMoveFrac = target
             invalidate()
-        }
-    }
-
-    fun setPredictive(enabled: Boolean, strengthDp: Int, animate: Boolean) {
-        predictiveEnabled = enabled
-        predictiveStrengthDp = strengthDp
-        predictiveAnimator?.cancel()
-        if (!enabled || strengthDp <= 0) {
-            predictiveOffsetDp = 0f
-            invalidate()
-            return
-        }
-        if (!animate) {
-            predictiveOffsetDp = 0f
-            invalidate()
-            return
-        }
-        // Demo: sides bounce left by the strength, overshoot a
-        // little right, settle at zero (mirrors the hook spring).
-        val amp = strengthDp.toFloat()
-        predictiveAnimator = ValueAnimator.ofFloat(
-            0f, -amp, amp * 0.35f, -amp * 0.12f, 0f,
-        ).apply {
-            duration = 650
-            interpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
-            addUpdateListener {
-                predictiveOffsetDp = it.animatedValue as Float
-                invalidate()
-            }
-            start()
         }
     }
 
@@ -3826,7 +3752,7 @@ internal class PreviewView(
         } else {
             w - clockTextW - dpF(8f)
         }
-        clockX = clockX.coerceAtMost(clockMaxX) + dpF(predictiveOffsetDp)
+        clockX = clockX.coerceAtMost(clockMaxX)
         canvas.drawText(clockText, clockX, baselineFor(clockCenterY, paint), paint)
 
         // Mute icon: native right cluster, or left-moved beside
@@ -3836,7 +3762,7 @@ internal class PreviewView(
         val muteAlpha = (255 * (1f -
             hidePrivacyFrac * islandShowFrac * leftMoveFrac)).roundToInt()
         if (muteAlpha > 0) {
-            val muteRightCx = w - dpF(104f) + dpF(predictiveOffsetDp)
+            val muteRightCx = w - dpF(104f)
             val muteLeftCx = clockX + clockTextW + dpF(13f) +
                 dpF(leftMoveMarginDp.toFloat())
             val muteCx = muteRightCx + (muteLeftCx - muteRightCx) * leftMoveFrac
@@ -3905,8 +3831,7 @@ internal class PreviewView(
         val rightNativeCenter = w - dpF(57f)
         val rightCentredCenter = (islandRight + w) / 2
         val rightShift = -dpF(sideMarginRightDp.toFloat()) +
-            (rightCentredCenter - rightNativeCenter) * sideFrac * islandShowFrac +
-            dpF(predictiveOffsetDp)
+            (rightCentredCenter - rightNativeCenter) * sideFrac * islandShowFrac
         canvas.save()
         canvas.translate(rightShift, 0f)
         drawRightIcons(canvas, w, barCenterY, fg)

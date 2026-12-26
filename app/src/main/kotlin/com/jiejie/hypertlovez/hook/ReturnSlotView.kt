@@ -624,6 +624,16 @@ class ReturnSlotController(
     val entrySlot: ReturnSlotView get() = slot
     val isShowing: Boolean get() = showing
     val entryProgress: Float get() = slot.progress
+
+    /**
+     * 1.5.11: progress that actually corresponds to the clock's
+     * current upward shift. Detach/fail restore the clock while
+     * slot.progress stays frozen mid-animation; consumers that
+     * mirror the clock shift (privacy-icon lift) must read 0
+     * then, not the frozen progress, or they stick lifted.
+     */
+    val clockLiftProgress: Float
+        get() = if (shiftApplied) slot.progress else 0f
     var onProgressChanged: ((ReturnSlotController) -> Unit)? = null
     private var lastNotifiedProgress = -1f
     private var lastNotifiedShowing: Boolean? = null
@@ -928,7 +938,7 @@ class ReturnSlotController(
      * clamped so it never covers the entry ink itself (small user
      * offset can bring the two close). Runs with syncFrame (animation
      * frames + PreDraw while showing), so clock horizontal moves
-     * (island squeeze, predictive bounce) carry the guard along.
+     * (island squeeze) carry the guard along.
      * Any failure clears the guard: entry stays tappable, fail-open.
      */
     private fun updateClockGuard(clockLoc: IntArray) {
@@ -1152,6 +1162,9 @@ class ReturnSlotController(
             slot.visibility = View.GONE
             restoreClock()
         }
+        // 1.5.11: clock is back at rest; tell progress
+        // consumers so mirrored shifts (privacy lift) drop too.
+        notifyProgressChanged(force = true)
     }
 
     companion object {
