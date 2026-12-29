@@ -34,6 +34,9 @@ object Prefs {
     // (explicit user request); inert unless a left-moved
     // location icon exists (own left-move or HyperTweak's).
     const val KEY_IOS_LOCATION_ARROW = "hypertlovez_ios_location_arrow"
+    const val KEY_IOS_LOCATION_ARROW_SIZE_SP = "hypertlovez_ios_location_arrow_size_sp"
+    const val KEY_IOS_LOCATION_ARROW_DURATION_SEC = "hypertlovez_ios_location_arrow_duration_sec"
+    const val KEY_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP = "hypertlovez_ios_location_arrow_offset_y_tenth_dp"
     // 1.5.32 location suppresses mode icons: while location is
     // active, zen/volume/mute left-moved icons hide so only the
     // location icon squeezes the clock; they fade back smoothly
@@ -167,6 +170,16 @@ object Prefs {
     const val DEFAULT_PRIVACY_LEFT_MOVE = false
     const val DEFAULT_PRIVACY_LOCK_HIDE = true
     const val DEFAULT_IOS_LOCATION_ARROW = true
+    const val DEFAULT_IOS_LOCATION_ARROW_SIZE_SP = 15
+    const val MIN_IOS_LOCATION_ARROW_SIZE_SP = 10
+    const val MAX_IOS_LOCATION_ARROW_SIZE_SP = 24
+    const val DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC = 2
+    const val MIN_IOS_LOCATION_ARROW_DURATION_SEC = 1
+    const val MAX_IOS_LOCATION_ARROW_DURATION_SEC = 10
+    // 1.5.41: vertical fine-tune, tenths of dp, 0 = aligned default.
+    const val DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP = 0
+    const val MIN_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP = -60
+    const val MAX_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP = 60
     const val DEFAULT_LOCATION_SUPPRESS_MODE = true
     const val DEFAULT_PRIVACY_LEFT_MARGIN_DP = 0
     const val MIN_PRIVACY_LEFT_MARGIN_DP = -8
@@ -302,6 +315,19 @@ object Prefs {
         private set
 
     @Volatile
+    var iosLocationArrowSizeSp: Int = DEFAULT_IOS_LOCATION_ARROW_SIZE_SP
+        private set
+
+    @Volatile
+    var iosLocationArrowDurationSec: Int = DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC
+        private set
+
+    @Volatile
+    var iosLocationArrowOffsetYTenthDp: Int =
+        DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP
+        private set
+
+    @Volatile
     var locationSuppressMode: Boolean = DEFAULT_LOCATION_SUPPRESS_MODE
         private set
 
@@ -406,6 +432,24 @@ object Prefs {
         val newIosLocationArrow = runCatching {
             prefs.getBoolean(KEY_IOS_LOCATION_ARROW, DEFAULT_IOS_LOCATION_ARROW)
         }.getOrDefault(DEFAULT_IOS_LOCATION_ARROW)
+        val newIosLocationArrowSizeSp = runCatching {
+            prefs.getInt(KEY_IOS_LOCATION_ARROW_SIZE_SP, DEFAULT_IOS_LOCATION_ARROW_SIZE_SP)
+        }.getOrDefault(DEFAULT_IOS_LOCATION_ARROW_SIZE_SP)
+            .coerceIn(MIN_IOS_LOCATION_ARROW_SIZE_SP, MAX_IOS_LOCATION_ARROW_SIZE_SP)
+        val newIosLocationArrowDurationSec = runCatching {
+            prefs.getInt(KEY_IOS_LOCATION_ARROW_DURATION_SEC, DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC)
+        }.getOrDefault(DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC)
+            .coerceIn(MIN_IOS_LOCATION_ARROW_DURATION_SEC, MAX_IOS_LOCATION_ARROW_DURATION_SEC)
+        val newIosLocationArrowOffsetYTenthDp = runCatching {
+            prefs.getInt(
+                KEY_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+                DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+            )
+        }.getOrDefault(DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP)
+            .coerceIn(
+                MIN_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+                MAX_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+            )
         val newLocationSuppressMode = runCatching {
             prefs.getBoolean(
                 KEY_LOCATION_SUPPRESS_MODE, DEFAULT_LOCATION_SUPPRESS_MODE,
@@ -434,6 +478,9 @@ object Prefs {
             newPrivacyLeftMargin != privacyLeftMarginDp ||
             newPrivacyLockHide != privacyLockHide ||
             newIosLocationArrow != iosLocationArrow ||
+            newIosLocationArrowSizeSp != iosLocationArrowSizeSp ||
+            newIosLocationArrowDurationSec != iosLocationArrowDurationSec ||
+            newIosLocationArrowOffsetYTenthDp != iosLocationArrowOffsetYTenthDp ||
             newLocationSuppressMode != locationSuppressMode ||
             newShowFullLabel != showFullLabel ||
             !newMarginLeft.contentEquals(marginLeftDp) ||
@@ -453,6 +500,9 @@ object Prefs {
         privacyLeftMarginDp = newPrivacyLeftMargin
         privacyLockHide = newPrivacyLockHide
         iosLocationArrow = newIosLocationArrow
+        iosLocationArrowSizeSp = newIosLocationArrowSizeSp
+        iosLocationArrowDurationSec = newIosLocationArrowDurationSec
+        iosLocationArrowOffsetYTenthDp = newIosLocationArrowOffsetYTenthDp
         locationSuppressMode = newLocationSuppressMode
         showFullLabel = newShowFullLabel
         marginLeftDp = newMarginLeft

@@ -2,7 +2,10 @@ package com.jiejie.hypertlovez.hook
 
 import android.animation.ValueAnimator
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.graphics.Rect
@@ -230,6 +233,10 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private var squeezeVelPxPerSec = 0f
     private var squeezeHeldWidthPx = 0f
     private var squeezeMeasureRetries = 0
+    // 1.5.42: armed while keyguard shows; first unlocked frame
+    // adopts squeeze target instantly (state adoption, like
+    // first reconcile) so clock is already at icon margin.
+    private var squeezeSnapOnUnlock = false
     // 1.5.24 iOS location arrow (user request; sequence from
     // his real-iOS recording 2026-12-24, Weather app): location
     // starts -> blue disc + white arrow right of the clock for
@@ -533,6 +540,70 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     private var cachedKeyguardShowing = false
     private var cachedKeyguardShowingMs = 0L
     private var mainContainerKeyguardHidden = false
+    // 1.5.44: definitive lock/unlock signals. Device log
+    // 2026-12-29: five face-unlock cycles, gate hide never
+    // logged and restore fired only once -- the visibility
+    // hook does not toggle reliably on this HyperOS build,
+    // so squeezeSnapOnUnlock was never armed and the frame
+    // loop never woke on unlock; overlap lasted until an
+    // unrelated event (minute tick) scheduled a frame.
+    private var unlockReceiverRegistered = false
+    // 1.5.45: post-unlock clock guard deadline (uptimeMs).
+    // Device log 2026-12-29 (1.5.44): every unlock diag line
+    // fired and pre-land/adoption landed squeeze=-55,
+    // applied=-25, clockTx=-25, containerTx=-25 -- yet the
+    // screenshot still showed the mute icon over the clock's
+    // last digit by ~30px (= base). The values were right at
+    // pre-land; something after it (keyguard-exit / status
+    // bar reveal animation writing clock translationX) moved
+    // the clock right again, and applyClockOffset adopted
+    // that external delta as a new baseline, cementing the
+    // overlap until an unrelated event rewrote it. During
+    // this bounded window the baseline is frozen and the
+    // frame loop keeps re-asserting baseline+offset.
+    private var unlockGuardUntilMs = 0L
+    private var unlockGuardLogged = true
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            runCatching {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        squeezeSnapOnUnlock = true
+                        cachedKeyguardShowingMs = 0L
+                        // Hide own container before the keyguard
+                        // bar draws over the main bar; restored
+                        // only after clock pre-land on unlock.
+                        leftMoveContainerRef?.get()?.let { c ->
+                            if (c.visibility != View.GONE) {
+                                c.visibility = View.GONE
+                            }
+                            mainContainerKeyguardHidden = true
+                        }
+                        Log.i(
+                            Prefs.TAG,
+                            "unlock diag screen-off snap armed " +
+                                "squeezeTarget=${squeezeTargetPx.roundToInt()} " +
+                                "squeeze=${squeezeOffsetPx.roundToInt()} " +
+                                "held=${squeezeHeldWidthPx.roundToInt()}",
+                        )
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        squeezeSnapOnUnlock = true
+                        cachedKeyguardShowingMs = 0L
+                        if (!keyguardShowingNow(forceRefresh = true)) {
+                            onUnlockSignal("screen-on-unlocked")
+                        } else {
+                            applyMainContainerKeyguardGate("screen-on")
+                        }
+                    }
+                    Intent.ACTION_USER_PRESENT ->
+                        onUnlockSignal("user-present")
+                }
+            }.onFailure {
+                Log.w(Prefs.TAG, "unlock receiver failed", it)
+            }
+        }
+    }
     private var lastLockDumpMs = 0L
     private var lastLockDumpSig: String? = null
     private val kgAttachListened: MutableSet<View> =
@@ -691,6 +762,8 @@ class ThreeIslandCenter(private val api: XposedInterface) {
     fun install(classLoader: ClassLoader) {
         Prefs.addOnChangedListener {
             postMain {
+                // 1.5.38: arrow size; its box/squeeze follow.
+                runCatching { locArrowView?.setArrowSizeSp(Prefs.iosLocationArrowSizeSp); locArrowView?.alignInkToClock() }
                 // Margins are resident, so any settings change re-arms.
                 disabled = false
                 failureCount = 0
@@ -1413,6 +1486,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             geometryDirty = true
             schedule("bar-captured")
             runCatching { bar.addOnLayoutChangeListener(barLayoutListener) }
+            ensureUnlockReceiver(bar.context)
         }
     }
 
@@ -1981,6 +2055,33 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             // moved the clock base); no icon re-measure here.
             updateSqueezeTarget(measure = false)
         }
+        // 1.5.42: unlock adoption for paths gate restore did
+        // not cover (HyperTweak container / no own container).
+        // 1.5.43: this is the real adoption point -- it runs
+        // AFTER the first unlocked geometry above, so base and
+        // squeeze land on the fresh targets in the same frame
+        // the container is visible; no spring chase, no
+        // overlap. If geometry was throttled this frame, hold
+        // the squeeze and keep the flag for the geometry frame.
+        if (squeezeSnapOnUnlock && !keyguardShowingNow()) {
+            squeezeOffsetPx = squeezeTargetPx
+            squeezeVelPxPerSec = 0f
+            if (needGeometry) {
+                squeezeSnapOnUnlock = false
+                baseClockOffset = cachedTargetClock
+                clockVelPxPerSec = 0f
+                Log.i(
+                    Prefs.TAG,
+                    "unlock diag adoption squeeze=${squeezeOffsetPx.roundToInt()} " +
+                        "held=${squeezeHeldWidthPx.roundToInt()} " +
+                        "base=${baseClockOffset.roundToInt()} " +
+                        "applied=${appliedClockOffset.roundToInt()} " +
+                        "clockTx=${clockRef?.get()?.translationX?.roundToInt()} " +
+                        "containerTx=" +
+                        "${leftMoveContainerRef?.get()?.translationX?.roundToInt()}",
+                )
+            }
+        }
         // 1.4.4 target deadband (anti-tremble, kept): refuse to
         // chase sub-1.25px target wobble.
         val targetRoot = if (abs(cachedTargetRoot - appliedRootOffset) <=
@@ -2188,7 +2289,24 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // while shade/touch-hold blocks geometry (close/release
         // re-schedules, dirty retained); returnProgressDirty
         // must keep it alive or the entry tail refresh is lost.
-        val keepRunning = (!shadeShowing && !touchHeld &&
+        // 1.5.45: keep frames running through the post-unlock
+        // guard so applyClockOffset re-asserts the landed
+        // offset every frame against keyguard-exit writes;
+        // bounded by UNLOCK_GUARD_MS, then zero wakeup again.
+        val unlockGuardActive = nowMs < unlockGuardUntilMs
+        if (!unlockGuardActive && !unlockGuardLogged) {
+            unlockGuardLogged = true
+            Log.i(
+                Prefs.TAG,
+                "unlock diag guard end applied=" +
+                    "${appliedClockOffset.roundToInt()} " +
+                    "clockTx=${clock?.translationX?.roundToInt()} " +
+                    "containerTx=" +
+                    "${leftMoveContainerRef?.get()?.translationX?.roundToInt()}",
+            )
+        }
+        val keepRunning = unlockGuardActive ||
+            (!shadeShowing && !touchHeld &&
             (geometryDirty || leftReconcileDirty ||
                 pendingMarginState != -1)) ||
             returnProgressDirty ||
@@ -2926,7 +3044,16 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         }
         val current = clock.translationX
         val expected = clockBaseline + appliedClockOffset
-        if (abs(current - expected) > 1f && !shadeShowing) {
+        // 1.5.45: during the post-unlock guard, external clock
+        // writes are the keyguard-exit animation, not a new
+        // baseline -- adopting them cemented the icon/clock
+        // overlap (device 1.5.44). Freeze the baseline and
+        // force baseline+offset below.
+        val unlockGuard = SystemClock.uptimeMillis() <
+            unlockGuardUntilMs
+        if (!unlockGuard &&
+            abs(current - expected) > 1f && !shadeShowing
+        ) {
             val lostComponent = appliedClockOffset != 0f &&
                 abs(current - clockBaseline) <= 1f
             if (!lostComponent) clockBaseline = current - appliedClockOffset
@@ -3113,12 +3240,52 @@ class ThreeIslandCenter(private val api: XposedInterface) {
      * Event-driven (visibility/attach/settings/icon/reconcile),
      * never on the animation frame path.
      */
+    private fun ensureUnlockReceiver(context: Context?) {
+        if (unlockReceiverRegistered || context == null) return
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            context.registerReceiver(unlockReceiver, filter, null, mainHandler)
+            unlockReceiverRegistered = true
+            Log.i(Prefs.TAG, "unlock diag receiver registered")
+        }.onFailure {
+            Log.w(Prefs.TAG, "unlock receiver register failed", it)
+        }
+    }
+
+    private fun onUnlockSignal(reason: String) {
+        squeezeSnapOnUnlock = true
+        // 1.5.45: arm the post-unlock clock guard (see field).
+        unlockGuardUntilMs =
+            SystemClock.uptimeMillis() + UNLOCK_GUARD_MS
+        unlockGuardLogged = false
+        cachedKeyguardShowingMs = 0L
+        Log.i(
+            Prefs.TAG,
+            "unlock diag $reason squeezeTarget=${squeezeTargetPx.roundToInt()} " +
+                "squeeze=${squeezeOffsetPx.roundToInt()} " +
+                "held=${squeezeHeldWidthPx.roundToInt()} " +
+                "base=${baseClockOffset.roundToInt()} " +
+                "applied=${appliedClockOffset.roundToInt()} " +
+                "clockTx=${clockRef?.get()?.translationX?.roundToInt()} " +
+                "containerVis=${leftMoveContainerRef?.get()?.visibility}",
+        )
+        applyMainContainerKeyguardGate(reason)
+        leftReconcileDirty = true
+        geometryDirty = true
+        schedule("unlock-$reason")
+    }
+
     private fun applyMainContainerKeyguardGate(reason: String) {
         val container = leftMoveContainerRef?.get()
             ?: findPrivacyContainers()
                 .firstOrNull { it.tag == OWN_LEFT_CONTAINER_TAG }
             ?: return
         if (keyguardShowingNow()) {
+            squeezeSnapOnUnlock = true
             if (container.visibility != View.GONE) {
                 container.visibility = View.GONE
                 mainContainerKeyguardHidden = true
@@ -3131,8 +3298,38 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             } else {
                 mainContainerKeyguardHidden = true
             }
-        } else if (mainContainerKeyguardHidden) {
+        } else if (mainContainerKeyguardHidden || squeezeSnapOnUnlock) {
+            // 1.5.44: also pre-land when the gate never hid the
+            // container (visibility hook missed the lock), as
+            // long as an unlock snap is armed.
             mainContainerKeyguardHidden = false
+            // 1.5.42: land squeeze BEFORE container shows, so
+            // first unlocked frame never overlaps clock/icon.
+            // 1.5.43: do NOT clear squeezeSnapOnUnlock here --
+            // device still overlapped: gate pre-land used the
+            // stale lock-time base/target, then the first
+            // unlocked geometry re-aimed base+squeeze and the
+            // springs chased for ~0.5s with the container
+            // already visible. The flag now survives until
+            // onFrame has run that first geometry, where base
+            // and squeeze adopt the fresh targets together.
+            squeezeOffsetPx = squeezeTargetPx
+            squeezeVelPxPerSec = 0f
+            clockRef?.get()?.let {
+                runCatching {
+                    applyClockOffset(it, baseClockOffset + squeezeOffsetPx)
+                }
+            }
+            syncLeftMoveTranslation()
+            Log.i(
+                Prefs.TAG,
+                "unlock diag gate pre-land $reason " +
+                    "squeeze=${squeezeOffsetPx.roundToInt()} " +
+                    "applied=${appliedClockOffset.roundToInt()} " +
+                    "clockTx=${clockRef?.get()?.translationX?.roundToInt()} " +
+                    "containerTx=${container.translationX.roundToInt()} " +
+                    "containerVis=${container.visibility}",
+            )
             if (Prefs.privacyLeftMove &&
                 container.visibility == View.GONE
             ) {
@@ -4329,10 +4526,31 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             clock.width <= 0
         ) return
         val density = bar.resources.displayMetrics.density
-        val frozen = keyguardShowingNow() ||
+        // 1.5.42: keyguard clock/bar geometry is transient;
+        // cap recompute there released squeeze behind lock
+        // (device video: unlock icon overlapped clock ~0.5s
+        // while spring re-travelled). Freeze target whole.
+        if (keyguardShowingNow()) {
+            squeezeSnapOnUnlock = true
+            return
+        }
+        val frozen =
             (Prefs.hidePrivacyWithIsland && privacyIslandPresent)
         if (measure && !frozen) {
-            squeezeHeldWidthPx = measureVisibleLeftIconWidthPx()
+            val measured = measureVisibleLeftIconWidthPx()
+            // 1.5.43: unknown width (clone/container just
+            // restored, layout not landed) is not zero width;
+            // releasing on it slid the clock into the icon on
+            // unlock. Keep the held width until a real measure.
+            // 1.5.44: while an unlock snap is armed a transient
+            // shrink (clone not yet re-synced) must not erase
+            // the held width either; genuine icon-off while
+            // locked corrects on the first post-adoption pass.
+            if ((!squeezeWidthUnknown || measured >= squeezeHeldWidthPx) &&
+                !(squeezeSnapOnUnlock && measured < squeezeHeldWidthPx)
+            ) {
+                squeezeHeldWidthPx = measured
+            }
             // Clone created this cycle, layout width not known
             // yet: a few more geometry passes (layout lands
             // within a frame or two). Only when nothing measured
@@ -4372,7 +4590,15 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         // animation must not re-aim the spring every geometry
         // cycle. Full release to exactly 0 always adopts, so
         // no-icon rest is bit-identical to 1.5.13.
-        if (target == 0f || abs(target - squeezeTargetPx) > 1.5f) {
+        // 1.5.43: during unlock adoption the target may only
+        // grow, never shrink -- a transient post-unlock
+        // measure/cap must not release the squeeze while the
+        // container is already visible (device overlap).
+        val adoptionHold = squeezeSnapOnUnlock &&
+            abs(target) < abs(squeezeTargetPx)
+        if (!adoptionHold &&
+            (target == 0f || abs(target - squeezeTargetPx) > 1.5f)
+        ) {
             squeezeTargetPx = target
         }
     }
@@ -4412,7 +4638,24 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 else -> privacyRevealFractions[clone] ?: 0f
             }.coerceIn(0f, 1f)
             if (fraction > 0f) {
-                own += iconBoxWidthPx(clone) * fraction
+                // 1.5.38: while the arrow stands in for the
+                // location clone its box may be wider than
+                // the clone's (size slider); squeeze budget
+                // follows the wider box so the clock makes
+                // room for the whole glyph.
+                val box = if (
+                    (slot == "location" || slot == "gps") &&
+                    locArrowView != null &&
+                    clone === locArrowSystemIcon
+                ) {
+                    max(
+                        iconBoxWidthPx(clone),
+                        iconBoxWidthPx(locArrowView!!),
+                    )
+                } else {
+                    iconBoxWidthPx(clone)
+                }
+                own += box * fraction
             }
         }
         if (own > 0f) return own
@@ -4848,12 +5091,35 @@ class ThreeIslandCenter(private val api: XposedInterface) {
                 scaleY = 0.85f
             }
             val src = icon.layoutParams
-            val lp = LinearLayout.LayoutParams(
+            // 1.5.38: box grows with the arrow size -- at
+            // 18sp the glyph overflowed the native icon box
+            // and clipped right/bottom. Native box is the
+            // floor, so default 15sp geometry is unchanged
+            // unless the glyph itself needs more.
+            arrow.baseBoxWidthPx =
                 if (src != null && src.width > 0) src.width
-                else (20f * density).roundToInt(),
+                else (20f * density).roundToInt()
+            arrow.baseBoxHeightPx =
                 if (src != null && src.height > 0) src.height
-                else ViewGroup.LayoutParams.MATCH_PARENT,
+                else 0
+            val lp = LinearLayout.LayoutParams(
+                max(
+                    arrow.baseBoxWidthPx,
+                    arrow.requiredBoxWidthPx(),
+                ),
+                if (arrow.baseBoxHeightPx > 0) {
+                    max(
+                        arrow.baseBoxHeightPx,
+                        arrow.requiredBoxHeightPx(),
+                    )
+                } else {
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                },
             )
+            // Release host clipping for the grown glyph;
+            // other children keep their own boxes.
+            host.clipChildren = false
+            host.clipToPadding = false
             if (src is ViewGroup.MarginLayoutParams) {
                 lp.marginStart = src.marginStart
                 lp.marginEnd = src.marginEnd
@@ -4999,7 +5265,7 @@ class ThreeIslandCenter(private val api: XposedInterface) {
             }
             mainHandler.removeCallbacks(locArrowSwapRunnable)
             mainHandler.postDelayed(
-                locArrowSwapRunnable, LOC_ARROW_HOLD_MS,
+                locArrowSwapRunnable, Prefs.iosLocationArrowDurationSec * 1_000L,
             )
             // Squeeze must include the arrow box from this
             // cycle (HT path measures it in place of the GONE
@@ -6215,7 +6481,6 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         private const val LOC_ARROW_SHOWING = 1
         private const val LOC_ARROW_DONE = 2
         // User scheme: plain arrow ~2s, then system icon.
-        private const val LOC_ARROW_HOLD_MS = 2_000L
         private const val LOC_ARROW_FADE_MS = 200L
         private const val LOC_ARROW_TAG = "hypertlovez_ios_location_arrow"
         // 1.5.32 mode-class slots suppressed while location shows.
@@ -6250,6 +6515,8 @@ class ThreeIslandCenter(private val api: XposedInterface) {
         private const val PRIVACY_SCAN_MS = 2000L
         private const val STABLE_FRAMES = 3
         private const val MAX_LOOP_MS = 6000L
+        // 1.5.45 post-unlock clock guard window.
+        private const val UNLOCK_GUARD_MS = 1500L
         private const val WINDOW_COMMIT_MIN_MS = 32L
         private const val WINDOW_COMMIT_MIN_PX = 2
         private val RELEVANT_ACTIONS = setOf(

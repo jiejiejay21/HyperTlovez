@@ -19,8 +19,8 @@ android {
         applicationId = "com.jiejie.hypertlovez"
         minSdk = 34
         targetSdk = 37
-        versionCode = 88
-        versionName = "1.5.36"
+        versionCode = 97
+        versionName = "1.5.45"
     }
 
     signingConfigs {

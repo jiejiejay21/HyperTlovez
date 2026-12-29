@@ -94,6 +94,12 @@ class MainActivity : Activity() {
     private lateinit var privacyLeftModeValue: TextView
     private lateinit var privacyLockHideSwitch: IosSwitch
     private lateinit var iosLocationArrowSwitch: IosSwitch
+    private lateinit var iosLocationArrowSizeSlider: IosSlider
+    private lateinit var iosLocationArrowSizeValue: TextView
+    private lateinit var iosLocationArrowDurationSlider: IosSlider
+    private lateinit var iosLocationArrowDurationValue: TextView
+    private lateinit var iosLocationArrowOffsetYSlider: IosSlider
+    private lateinit var iosLocationArrowOffsetYValue: TextView
     private lateinit var locationSuppressModeSwitch: IosSwitch
     private var privacyLeftIconSwitches: List<IosSwitch> = emptyList()
     private lateinit var privacyLeftMarginSlider: IosSlider
@@ -133,6 +139,9 @@ class MainActivity : Activity() {
     private var curPrivacyLeftMargin = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP
     private var curPrivacyLockHide = Prefs.DEFAULT_PRIVACY_LOCK_HIDE
     private var curIosLocationArrow = Prefs.DEFAULT_IOS_LOCATION_ARROW
+    private var curIosLocationArrowSizeSp = Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP
+    private var curIosLocationArrowDurationSec = Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC
+    private var curIosLocationArrowOffsetYTenthDp = Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP
     private var curLocationSuppressMode = Prefs.DEFAULT_LOCATION_SUPPRESS_MODE
     // 1.2.3: per island-count state (none/single/multi) margins.
     private var curMarginLeft = Prefs.DEFAULT_MARGIN_LEFT_DP.copyOf()
@@ -219,6 +228,18 @@ class MainActivity : Activity() {
                 Prefs.KEY_IOS_LOCATION_ARROW,
                 Prefs.DEFAULT_IOS_LOCATION_ARROW,
             ),
+            iosLocationArrowSizeSp = localPrefs.getInt(
+                Prefs.KEY_IOS_LOCATION_ARROW_SIZE_SP,
+                Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP,
+            ),
+            iosLocationArrowDurationSec = localPrefs.getInt(
+                Prefs.KEY_IOS_LOCATION_ARROW_DURATION_SEC,
+                Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC,
+            ),
+            iosLocationArrowOffsetYTenthDp = localPrefs.getInt(
+                Prefs.KEY_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+                Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+            ),
             locationSuppressMode = localPrefs.getBoolean(
                 Prefs.KEY_LOCATION_SUPPRESS_MODE,
                 Prefs.DEFAULT_LOCATION_SUPPRESS_MODE,
@@ -304,7 +325,7 @@ class MainActivity : Activity() {
             curHapticEnabled, curHapticStrength, curThreeIslandCenter,
             curIslandSideCenter, curHidePrivacy, curPrivacyStatusBarOnly,
             curPrivacyLeftMode, curPrivacyLeftIcons, curPrivacyLeftMargin,
-            curPrivacyLockHide, curIosLocationArrow, curLocationSuppressMode,
+            curPrivacyLockHide, curIosLocationArrow, curIosLocationArrowSizeSp, curIosLocationArrowDurationSec, curIosLocationArrowOffsetYTenthDp, curLocationSuppressMode,
             curMarginLeft, curMarginRight,
             animatePreview = false,
         )
@@ -492,6 +513,18 @@ class MainActivity : Activity() {
                         Prefs.KEY_IOS_LOCATION_ARROW,
                         Prefs.DEFAULT_IOS_LOCATION_ARROW,
                     ),
+                    iosLocationArrowSizeSp = prefs.getInt(
+                        Prefs.KEY_IOS_LOCATION_ARROW_SIZE_SP,
+                        Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP,
+                    ),
+                    iosLocationArrowDurationSec = prefs.getInt(
+                        Prefs.KEY_IOS_LOCATION_ARROW_DURATION_SEC,
+                        Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC,
+                    ),
+                    iosLocationArrowOffsetYTenthDp = prefs.getInt(
+                        Prefs.KEY_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+                        Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+                    ),
                     locationSuppressMode = prefs.getBoolean(
                         Prefs.KEY_LOCATION_SUPPRESS_MODE,
                         Prefs.DEFAULT_LOCATION_SUPPRESS_MODE,
@@ -535,6 +568,9 @@ class MainActivity : Activity() {
         privacyLeftMargin: Int = Prefs.DEFAULT_PRIVACY_LEFT_MARGIN_DP,
         privacyLockHide: Boolean = Prefs.DEFAULT_PRIVACY_LOCK_HIDE,
         iosLocationArrow: Boolean = Prefs.DEFAULT_IOS_LOCATION_ARROW,
+        iosLocationArrowSizeSp: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP,
+        iosLocationArrowDurationSec: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC,
+        iosLocationArrowOffsetYTenthDp: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
         locationSuppressMode: Boolean = Prefs.DEFAULT_LOCATION_SUPPRESS_MODE,
         marginLeft: IntArray = Prefs.DEFAULT_MARGIN_LEFT_DP,
         marginRight: IntArray = Prefs.DEFAULT_MARGIN_RIGHT_DP,
@@ -568,6 +604,19 @@ class MainActivity : Activity() {
         )
         curPrivacyLockHide = privacyLockHide
         curIosLocationArrow = iosLocationArrow
+        curIosLocationArrowSizeSp = iosLocationArrowSizeSp.coerceIn(
+            Prefs.MIN_IOS_LOCATION_ARROW_SIZE_SP,
+            Prefs.MAX_IOS_LOCATION_ARROW_SIZE_SP,
+        )
+        curIosLocationArrowDurationSec = iosLocationArrowDurationSec.coerceIn(
+            Prefs.MIN_IOS_LOCATION_ARROW_DURATION_SEC,
+            Prefs.MAX_IOS_LOCATION_ARROW_DURATION_SEC,
+        )
+        curIosLocationArrowOffsetYTenthDp =
+            iosLocationArrowOffsetYTenthDp.coerceIn(
+                Prefs.MIN_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+                Prefs.MAX_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+            )
         curLocationSuppressMode = locationSuppressMode
         curMarginLeft = IntArray(3) { state ->
             marginLeft.getOrElse(state) { Prefs.DEFAULT_MARGIN_LEFT_DP[state] }
@@ -602,6 +651,19 @@ class MainActivity : Activity() {
         iosLocationArrowSwitch.setChecked(
             curIosLocationArrow, animate = hasAppliedOnce,
         )
+        iosLocationArrowSizeSlider.setValue(curIosLocationArrowSizeSp)
+        iosLocationArrowSizeValue.text = "${curIosLocationArrowSizeSp} sp"
+        iosLocationArrowSizeSlider.isEnabled = curIosLocationArrow
+        iosLocationArrowDurationSlider.setValue(curIosLocationArrowDurationSec)
+        iosLocationArrowDurationValue.text = "${curIosLocationArrowDurationSec} 秒"
+        iosLocationArrowDurationSlider.isEnabled = curIosLocationArrow
+        iosLocationArrowOffsetYSlider.setValue(curIosLocationArrowOffsetYTenthDp)
+        iosLocationArrowOffsetYValue.text =
+            arrowOffsetYText(curIosLocationArrowOffsetYTenthDp)
+        iosLocationArrowOffsetYSlider.isEnabled = curIosLocationArrow
+        preview.iosLocationArrowOffsetYTenthDp = curIosLocationArrowOffsetYTenthDp
+        preview.iosLocationArrowSizeSp = curIosLocationArrowSizeSp
+        preview.iosLocationArrowShown = curIosLocationArrow
         locationSuppressModeSwitch.setChecked(
             curLocationSuppressMode, animate = hasAppliedOnce,
         )
@@ -662,6 +724,9 @@ class MainActivity : Activity() {
         privacyLeftMargin: Int,
         privacyLockHide: Boolean,
         iosLocationArrow: Boolean,
+        iosLocationArrowSizeSp: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP,
+        iosLocationArrowDurationSec: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC,
+        iosLocationArrowOffsetYTenthDp: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
         locationSuppressMode: Boolean,
         marginLeft: IntArray,
         marginRight: IntArray,
@@ -692,6 +757,9 @@ class MainActivity : Activity() {
             .putInt(Prefs.KEY_PRIVACY_LEFT_MARGIN_DP, privacyLeftMargin)
             .putBoolean(Prefs.KEY_PRIVACY_LOCK_HIDE, privacyLockHide)
             .putBoolean(Prefs.KEY_IOS_LOCATION_ARROW, iosLocationArrow)
+            .putInt(Prefs.KEY_IOS_LOCATION_ARROW_SIZE_SP, iosLocationArrowSizeSp)
+            .putInt(Prefs.KEY_IOS_LOCATION_ARROW_DURATION_SEC, iosLocationArrowDurationSec)
+            .putInt(Prefs.KEY_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP, iosLocationArrowOffsetYTenthDp)
             .putBoolean(Prefs.KEY_LOCATION_SUPPRESS_MODE, locationSuppressMode)
             .also { editor ->
                 for (state in 0..2) {
@@ -731,6 +799,9 @@ class MainActivity : Activity() {
             ?.putInt(Prefs.KEY_PRIVACY_LEFT_MARGIN_DP, privacyLeftMargin)
             ?.putBoolean(Prefs.KEY_PRIVACY_LOCK_HIDE, privacyLockHide)
             ?.putBoolean(Prefs.KEY_IOS_LOCATION_ARROW, iosLocationArrow)
+            ?.putInt(Prefs.KEY_IOS_LOCATION_ARROW_SIZE_SP, iosLocationArrowSizeSp)
+            ?.putInt(Prefs.KEY_IOS_LOCATION_ARROW_DURATION_SEC, iosLocationArrowDurationSec)
+            ?.putInt(Prefs.KEY_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP, iosLocationArrowOffsetYTenthDp)
             ?.putBoolean(Prefs.KEY_LOCATION_SUPPRESS_MODE, locationSuppressMode)
             ?.also { editor ->
                 for (state in 0..2) {
@@ -750,7 +821,7 @@ class MainActivity : Activity() {
             curThreeIslandCenter, curIslandSideCenter,
             curHidePrivacy, curPrivacyStatusBarOnly,
             curPrivacyLeftMode, curPrivacyLeftIcons, curPrivacyLeftMargin,
-            curPrivacyLockHide, curIosLocationArrow, curLocationSuppressMode,
+            curPrivacyLockHide, curIosLocationArrow, curIosLocationArrowSizeSp, curIosLocationArrowDurationSec, curIosLocationArrowOffsetYTenthDp, curLocationSuppressMode,
             curMarginLeft, curMarginRight,
         )
 
@@ -791,6 +862,10 @@ class MainActivity : Activity() {
             saveCurrent()
         }
     }
+
+    private fun arrowOffsetYText(tenthDp: Int): String =
+        if (tenthDp == 0) "0.0 dp（对齐）"
+        else "%+.1f dp".format(tenthDp / 10f)
 
     private fun offsetText(offset: Int): String = when {
         offset == 0 -> "0 dp · 默认"
@@ -1477,12 +1552,84 @@ class MainActivity : Activity() {
             contentDescription = "iOS 定位箭头开关"
             onCheckedChange = { checked ->
                 curIosLocationArrow = checked
+                if (::iosLocationArrowSizeSlider.isInitialized) {
+                    iosLocationArrowSizeSlider.isEnabled = checked
+                }
+                if (::iosLocationArrowDurationSlider.isInitialized) {
+                    iosLocationArrowDurationSlider.isEnabled = checked
+                }
+                if (::iosLocationArrowOffsetYSlider.isInitialized) {
+                    iosLocationArrowOffsetYSlider.isEnabled = checked
+                }
+                if (::preview.isInitialized) preview.iosLocationArrowShown = checked
                 if (!applyingRemote) saveCurrent()
             }
         }
         locArrowRow.addView(locArrowTexts)
         locArrowRow.addView(iosLocationArrowSwitch)
         privacyLeftMoveBlock.addView(locArrowRow)
+        privacyLeftMoveBlock.addView(divider(palette))
+        iosLocationArrowSizeValue = label(
+            "${Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP} sp", 15f, palette.accent, weight = 600,
+        )
+        iosLocationArrowSizeSlider = IosSlider(
+            this, palette,
+            min = Prefs.MIN_IOS_LOCATION_ARROW_SIZE_SP,
+            max = Prefs.MAX_IOS_LOCATION_ARROW_SIZE_SP,
+            defaultValue = Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP,
+        )
+        privacyLeftMoveBlock.addView(
+            sliderRow(
+                palette,
+                title = "定位箭头大小",
+                subtitle = "单独调节蓝色定位箭头大小，不影响其他隐私图标；上方预览实时显示，默认 15 sp",
+                valueView = iosLocationArrowSizeValue,
+                slider = iosLocationArrowSizeSlider,
+                minLabel = "${Prefs.MIN_IOS_LOCATION_ARROW_SIZE_SP} sp",
+                maxLabel = "${Prefs.MAX_IOS_LOCATION_ARROW_SIZE_SP} sp",
+            ),
+        )
+        iosLocationArrowDurationValue = label(
+            "${Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC} 秒", 15f, palette.accent, weight = 600,
+        )
+        iosLocationArrowDurationSlider = IosSlider(
+            this, palette,
+            min = Prefs.MIN_IOS_LOCATION_ARROW_DURATION_SEC,
+            max = Prefs.MAX_IOS_LOCATION_ARROW_DURATION_SEC,
+            defaultValue = Prefs.DEFAULT_IOS_LOCATION_ARROW_DURATION_SEC,
+        )
+        privacyLeftMoveBlock.addView(
+            sliderRow(
+                palette,
+                title = "定位箭头显示时长",
+                subtitle = "蓝色定位箭头显示多久后消失、换系统位置图标，默认 2 秒，可调长到 5 秒等",
+                valueView = iosLocationArrowDurationValue,
+                slider = iosLocationArrowDurationSlider,
+                minLabel = "${Prefs.MIN_IOS_LOCATION_ARROW_DURATION_SEC} 秒",
+                maxLabel = "${Prefs.MAX_IOS_LOCATION_ARROW_DURATION_SEC} 秒",
+            ),
+        )
+        iosLocationArrowOffsetYValue = label(
+            arrowOffsetYText(Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP),
+            15f, palette.accent, weight = 600,
+        )
+        iosLocationArrowOffsetYSlider = IosSlider(
+            this, palette,
+            min = Prefs.MIN_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+            max = Prefs.MAX_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+            defaultValue = Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP,
+        )
+        privacyLeftMoveBlock.addView(
+            sliderRow(
+                palette,
+                title = "定位箭头上下位置",
+                subtitle = "默认与时间对齐；负值上移、正值下移，上方预览实时显示",
+                valueView = iosLocationArrowOffsetYValue,
+                slider = iosLocationArrowOffsetYSlider,
+                minLabel = "-6.0 dp",
+                maxLabel = "+6.0 dp",
+            ),
+        )
         privacyLeftMoveBlock.addView(divider(palette))
         // 1.5.32: location suppresses mode icons (default on).
         val suppressRow = LinearLayout(this).apply {
@@ -2813,6 +2960,23 @@ class MainActivity : Activity() {
             curPrivacyStatusBarOnly = checked
             if (!applyingRemote) saveCurrent()
         }
+        iosLocationArrowSizeSlider.onValueChange = { value, fromUser ->
+            curIosLocationArrowSizeSp = value
+            iosLocationArrowSizeValue.text = "$value sp"
+            preview.iosLocationArrowSizeSp = value
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
+        }
+        iosLocationArrowDurationSlider.onValueChange = { value, fromUser ->
+            curIosLocationArrowDurationSec = value
+            iosLocationArrowDurationValue.text = "$value 秒"
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
+        }
+        iosLocationArrowOffsetYSlider.onValueChange = { value, fromUser ->
+            curIosLocationArrowOffsetYTenthDp = value
+            iosLocationArrowOffsetYValue.text = arrowOffsetYText(value)
+            preview.iosLocationArrowOffsetYTenthDp = value
+            if (fromUser && !applyingRemote) saveCurrentThrottled()
+        }
         privacyLeftMarginSlider.onValueChange = { value, fromUser ->
             curPrivacyLeftMargin = value
             privacyLeftMarginValue.text = privacyLeftMarginText(value)
@@ -3471,6 +3635,13 @@ internal class PreviewView(
             field = v
             invalidate()
         }
+    var iosLocationArrowSizeSp: Int = Prefs.DEFAULT_IOS_LOCATION_ARROW_SIZE_SP
+        set(v) { field = v; invalidate() }
+    var iosLocationArrowShown: Boolean = Prefs.DEFAULT_IOS_LOCATION_ARROW
+        set(v) { field = v; invalidate() }
+    var iosLocationArrowOffsetYTenthDp: Int =
+        Prefs.DEFAULT_IOS_LOCATION_ARROW_OFFSET_Y_TENTH_DP
+        set(v) { field = v; invalidate() }
     var offsetDp: Int = Prefs.DEFAULT_OFFSET_Y_DP
         set(v) {
             field = v
@@ -3754,6 +3925,22 @@ internal class PreviewView(
         }
         clockX = clockX.coerceAtMost(clockMaxX)
         canvas.drawText(clockText, clockX, baselineFor(clockCenterY, paint), paint)
+        if (iosLocationArrowShown) {
+            paint.color = fg
+            paint.typeface = Typeface.DEFAULT
+            paint.textSize = spF(iosLocationArrowSizeSp.toFloat())
+            // 1.5.40: ink centre on the clock centre, same
+            // absolute alignment as the status-bar arrow.
+            val arrowBounds = android.graphics.Rect()
+            paint.getTextBounds("\uE0F9", 0, 1, arrowBounds)
+            val arrowBaseline = clockCenterY -
+                (arrowBounds.top + arrowBounds.bottom) / 2f +
+                dpF(iosLocationArrowOffsetYTenthDp / 10f)
+            canvas.drawText(
+                "\uE0F9", clockX + clockTextW + dpF(4f),
+                arrowBaseline, paint,
+            )
+        }
 
         // Mute icon: native right cluster, or left-moved beside
         // the clock (1.4.5, gap follows the margin slider); while

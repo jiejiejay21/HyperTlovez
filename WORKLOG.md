@@ -2104,3 +2104,59 @@ clock/battery at set margins not edges, entry, smoothness = 1.5.13.
 - 根因: 退出时两股右移叠加 -- 模式图标恢复 VISIBLE 在 LinearLayout 里把位置图标 layout 推右一盒, 挤压宽度 fraction 下降又让容器/时钟弹簧右移回收, 旧退出 pose 只反向 0.45 盒, 净右滑。
 - 修法: 退出专用 pose (privacyExitCounterPx): 反向补偿 max(进入图标 layout 推力, 挤压释放量 (1-f)*盒宽), alpha+轻微缩放 0.92->1 原位淡出, fraction 同曲线驱动挤压回收, 时钟平滑回位不跳; 模式图标淡入展开与之同曲线衔接 (总宽度连续)。自有克隆/箭头阶段定位结束 (箭头原位淡出不再瞬间移除, generation 守卫, 定位重现取消退出)/HyperTweak 路径 (模式恢复时对仍在淡出的 HT 位置子项反向补偿一盒, 淡完/再压制时清) 三路覆盖。入场 emergence、静音恢复、系统图标满格接续不重叠、返回/右簇/三岛未动; 无新 hook/轮询, fail-open 清补偿不留偏移残留。
 - 构建 Gradle assembleRelease offline 成功 3m10s, aapt2 1.5.35/87, 证书 298487d9 与 1.5.34 逐字一致, zipalign 通过, arsc stored。APK 2,809,805字节 SHA256 9222c665... 快照 snapshots/HyperTlovez-1.5.35-source-2026-12-26.tar.gz (无keystore/密码)。未发布, 待真机: 定位结束位置图标原位淡出不右滑、静音/勿扰随后淡入展开、时钟回收不跳、箭头阶段关定位原位淡出、入场/交接/锁屏/有岛/流畅对照 1.5.34。
+
+### 1.5.36 蓝箭头入场原位淡入 (2026-12-26, 未发布, 待真机)
+- 用户录屏: 蓝色箭头入场先从右边放过来不好看。日志 LSPosed_20261226_194513 无 hypertlovez/FATAL 证据。根因: 1.5.33-35 emergence pose 只反向 0.45 盒, 容器随挤压左移 carrying 箭头, 净效果从右边滑入最终位。
+- 修法 (仅箭头入场 pose): applyLocArrowEntryPose 把箭头钉在最终屏幕 x 原位淡入+缩放 0.85->1。入场捕获: 前方被压制模式图标 (仍 VISIBLE 占 layout 的推力, 每帧按仍可见重算, GONE 同帧释放)、其他图标挤压预算、挤压 cap (最小时钟边距空间/MAX_SQUEEZE)。counter-translate = layout 推力 + 剩余挤压行程 (cap 钳制后), 时钟同步平滑挤开、箭头静止。无模式: -(1-f)*盒宽; 静音交接: 恒定 -一盒, 模式 GONE 与 Tx 归零同帧净位不变; 模式 animator 迟结束有 one-shot 延迟落位。RTL 镜像。退出原位淡出 (1.5.35)、静音交接/恢复、系统图标满格接续不重叠、返回/右簇/三岛未动; 无新 hook/轮询, 捕获在 swap/退出/取消/关开关时清, fail-open 不留偏移。
+- 构建 Gradle assembleRelease --offline --no-daemon 成功 3m50s (jdk17-ipv4+hypertweak gradle-home+gradle-9.8.1)。aapt2 1.5.36/88, 证书 298487d9 与 1.5.35 逐字一致, zipalign -c 通过, resources.arsc stored。APK 2,812,125字节 SHA256 69655de7... 快照 snapshots/HyperTlovez-1.5.36-source-2026-12-26.tar.gz (无 keystore/密码)。未发布, 待真机: 无静音开定位箭头原位淡入不从右滑、时钟同步挤开; 静音/勿扰中开定位交接箭头不跳; 2秒交接系统图标不重叠; 定位结束原位淡出+静音恢复; 返回入口存在重复; 锁屏/有岛/右簇/流畅对照 1.5.35。
+
+### 1.5.37 定位箭头大小滑杆 (2026-12-28, 未发布, 待真机)
+- 需求: 蓝色箭头隐私图标单独自定义大小, 不影响其他隐私图标, 不搞出其他功能bug, 逐项审查。
+- 实现: Prefs 新键 hypertlovez_ios_location_arrow_size_sp, 10-24sp 默认15 (现大小); 设置隐私区「定位箭头大小」滑杆, 上方预览时钟旁箭头实时变大小, 开关关时滑杆禁用预览隐藏; IosLocationArrowView 只改 textSize, 盒宽/边距/挤压预算不变; 已显示箭头经 Prefs 监听实时改字号。其他隐私图标克隆/左置/隐藏/模式抑制/返回/右簇/三岛/边距/动画 pose 均未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功3m06s, aapt2 1.5.37/89, 证书 298487d9 与1.5.36一致, zipalign通过, arsc stored。APK 2,815,465字节 SHA256 a912cef8... 快照 snapshots/HyperTlovez-1.5.37-source-2026-12-28.tar.gz。未发布, 待真机: 滑杆预览实时、定位箭头大小、其他隐私图标不变、入场原位淡入/2秒交接/退出淡出/静音恢复/返回/锁屏/流畅对照1.5.36。
+
+### 1.5.38 箭头大小盒宽跟随 (2026-12-28, 未发布, 待真机)
+- 真机反馈 1.5.37: 箭头调到18sp显示不完整, 右边下边被截。根因: 字号变大但盒宽/高仍复制原生图标固定盒, includeFontPadding=false 字形 descent 溢出行盒。
+- 修法: IosLocationArrowView 按 paint ink bounds+advance+2dp安全边算 requiredBox, 盒宽/高=max(原生盒, required), 原生盒为地板默认15sp几何不变; includeFontPadding=true, padding清零, clipToOutline=false, host clipChildren/clipToPadding解除; 滑杆实时改大小 fitBoxToGlyph 同步扩缩盒; 自有克隆路径挤压预算取 max(克隆盒,箭头盒) 时钟让位跟随, HT路径本就量箭头盒。其他隐私图标/模式抑制/返回/右簇/三岛/边距/入场原位淡入/2秒交接/退出淡出 pose 未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功2m55s, aapt2 1.5.38/90, 证书 298487d9 与1.5.37逐字一致, zipalign通过, arsc stored, scope仅systemui。APK 2,816,901字节 SHA256 49d40986... 快照 snapshots/HyperTlovez-1.5.38-source-2026-12-28.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 18/24sp箭头完整不截、15sp对照不变、滑杆实时扩缩、时钟挤压/静音交接/退出淡出/其他隐私图标/流畅对照1.5.37。
+
+### 1.5.39 箭头垂直对齐+显示时长滑杆 (2026-12-28, 未发布, 待真机)
+- 真机反馈 1.5.38: 蓝色箭头放大后不与状态栏时间持平、更往下; 机友建议自定义显示时长 (想要5秒)。
+- 对齐修法: IosLocationArrowView.alignInkToClock 按 paint fontMetrics+字形 ink bounds 算墨迹中心相对盒中心偏移, translationY 补偿到默认15sp 时的偏移 (15sp 与时钟齐平为基准), 放大不下沉; 只动 translationY, 盒宽/挤压预算/入场退出 translationX pose 不变。init 与滑杆实时改大小均调用。
+- 时长: Prefs 新键 hypertlovez_ios_location_arrow_duration_sec, 1-10秒默认2; 设置隐私区「定位箭头显示时长」滑杆 (开关关禁用); ThreeIslandCenter 交接延迟改读该值 (原写死2000ms), 下次定位生效。其他隐私图标/模式抑制/返回/右簇/三岛/边距/动画未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功4m10s, aapt2 1.5.39/91, zipalign通过, arsc stored。APK 2,819,417字节 SHA256 217a8260... 快照 snapshots/HyperTlovez-1.5.39-source-2026-12-28.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 18/24sp箭头与时间齐平不下沉、时长调5秒显示5秒、15sp/2秒默认对照、其他隐私图标/交接淡出/静音恢复/流畅对照1.5.38。
+
+### 1.5.40 箭头绝对居中对齐时钟 (2026-12-28, 未发布, 待真机)
+- 真机反馈 1.5.39: 箭头仍未与时间持平。截图实测 (943宽): 数字中心比箭头圆心高约6px。根因: 1.5.39 只补偿相对15sp的下沉, 15sp基准本身就低于数字中心, 各尺寸整体偏低。
+- 修法: alignInkToClock 改绝对居中 translationY=-inkCentreOffset, 墨迹中心钉盒中心 (盒在状态栏行 gravity 居中, 与时钟同中心), 15/18/24sp 一致上移持平; 设置预览箭头同步按墨迹中心对齐 clockCenterY。只动 translationY/预览基线, 盒宽/挤压/入场退出 pose/时长滑杆/其他隐私图标/模式抑制/返回/右簇/三岛未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功4m01s, aapt2 1.5.40/92, 证书 298487d9 与1.5.39逐字一致, zipalign通过, arsc stored, scope仅systemui。APK 2,819,385字节 SHA256 73adb2c3... 快照 snapshots/HyperTlovez-1.5.40-source-2026-12-28.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 15/18/24sp箭头与时间中心持平、预览对齐、时长/交接淡出/其他图标/流畅对照1.5.39。
+
+### 1.5.41 箭头再上移+上下位置滑杆+返回触控加大 (2026-12-28, 未发布, 待真机)
+- 真机反馈 1.5.40: 箭头仍偏下。截图实测 (943宽): 数字中心约70px、箭头圆心约75px, 低约5px, 折合1156面板约6px≈2dp。修法: alignInkToClock 在墨迹居中基础上再上移2.2dp (盒中心本身低于数字中心)。
+- 新增自定义上下位置滑杆: Prefs 新键 hypertlovez_ios_location_arrow_offset_y_tenth_dp, -6.0~+6.0dp 步进0.1 默认0 (对齐), 设置隐私区「定位箭头上下位置」负上正下, 预览实时, 开关关禁用; 已显示箭头经 Prefs 监听 alignInkToClock 实时跟随。
+- 状态栏返回触控面积加大: TOUCH_WIDTH_DP 120->150, 槽布局负边距净零、视觉入口/时钟位置不变, 岛窗口仍在上层; 下拉转发/tap容差未动。
+- 其他隐私图标/模式抑制/右簇/三岛/边距/入场原位淡入/交接/退出淡出/时长滑杆未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功2m42s, aapt2 1.5.41/93, 证书 298487d9 与1.5.40逐字一致, zipalign通过, arsc stored, scope仅systemui。APK 2,822,053字节 SHA256 3531d168... 快照 snapshots/HyperTlovez-1.5.41-source-2026-12-28.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 箭头默认与时间持平、上下滑杆预览/实机实时、返回触控150dp好点且下拉/岛点击不误触、其他功能对照1.5.40。
+
+### 1.5.42 解锁首帧隐私图标不重叠时钟 (2026-12-29, 未发布, 待真机)
+- 真机反馈 1.5.41: 开静音隐私图标后锁屏再解锁, 图标与时间重叠, 时间没第一时间跳到静音图标边距。录屏逐帧: 解锁后约0.5秒静音压住时钟末位, 随后时钟弹簧左移落位。日志 LSPosed_20261229_163745: 16:37:30.054 main container GONE (keyguard), 16:37:31.700 restored (keyguard gone), 无 hypertlovez 崩溃。
+- 根因: updateSqueezeTarget 锁屏时只冻结测量, 空间上限 cap 仍按锁屏瞬态时钟/bar 几何重算, 把挤压目标释放到0, 弹簧在锁屏后释放; 解锁重测目标恢复, 时钟再弹簧追赶约0.5秒, 期间容器已显示故重叠。
+- 修法 (仅 ThreeIslandCenter+版本号94): 锁屏时挤压目标整段冻结 (不测量不算 cap) 并武装 squeezeSnapOnUnlock; 解锁 gate restore 在容器 VISIBLE 前先把 squeezeOffset 落到目标+applyClockOffset+syncLeftMoveTranslation, 首帧即在边距; onFrame 解锁首帧同样瞬时采纳目标, 覆盖 HyperTweak 容器/无自有容器路径。状态采纳非动画, 与首帧 reconcile 同理。其他隐私图标/模式抑制/返回触控150dp/右簇/三岛/边距/箭头大小时长上下位置/入场交接退出动画未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功3m06s, aapt2 1.5.42/94, 证书 298487d9 与1.5.41逐字一致, zipalign通过, arsc stored, scope仅systemui。APK 2,822,297字节 SHA256 ce42fb91... 快照 snapshots/HyperTlovez-1.5.42-source-2026-12-29.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 静音开锁屏解锁首帧不重叠时钟已在边距、多次锁解、勿扰/定位图标同测、无图标解锁不变、锁屏不露主栏图标、返回/箭头/流畅对照1.5.41。
+
+### 1.5.43 解锁 adoption 落位点后移 (2026-12-29, 未发布, 待真机)
+- 真机反馈 1.5.42: 截图 16:46 静音仍压时钟, 冻结未生效。诊断: gate restore 预落位用的是锁屏期陈旧 base/target, 且它提前清掉 squeezeSnapOnUnlock; 随后解锁首帧几何重测重瞄 base+squeeze, 容器已 VISIBLE, 弹簧追赶约0.5秒即重叠。另解锁后布局未落地时宽度未知被当 0 释放挤压。
+- 修法 (仅 ThreeIslandCenter+版本号95): gate restore 不再清 snap 标记; onFrame 在解锁首帧几何之后统一 adoption -- squeeze 落目标、base 落 cachedTargetClock、速度清零, 几何被节流时保留标记到几何帧; adoption 期挤压目标只增不减; 宽度未知不释放 held 宽度。其他隐私图标/模式抑制/返回触控150dp/右簇/三岛/边距/箭头大小时长上下位置/入场交接退出动画未动, 无新 hook/定时器/层级增删。
+- 构建 Gradle assembleRelease offline 成功3m11s, aapt2 1.5.43/95, 证书 298487d9 与1.5.42逐字一致, zipalign通过, arsc stored, scope仅systemui。APK 2,822,373字节 SHA256 71290611... 快照 snapshots/HyperTlovez-1.5.43-source-2026-12-29.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 静音开锁屏解锁首帧不重叠、多次锁解、勿扰/定位同测、无图标解锁不变、锁屏不露主栏、返回/箭头/流畅对照1.5.42。
+
+### 1.5.44 解锁信号改广播接收器 (2026-12-29, 未发布, 待真机)
+- 真机反馈 1.5.43: 锁屏解锁进主屏静音仍压时钟, 改了没效果。录屏逐帧: 第一轮重叠约0.3秒分离, 第二轮重叠约2.4秒到分钟跳变才分离。日志 LSPosed_20261229_165350: 16:52:07 装 1.5.43, SystemUI 重启后五轮人脸解锁 (16:52:19/31/48/53/57 USER_PRESENT), HyperTlovez 全日志仅 3 行, gate hide 从未触发, gate restore 仅 16:52:57.380 一次 (与 USER_PRESENT 同毫秒)。
+- 根因: 解锁 adoption 依赖 View.setVisibility hook (KEYGUARD_VIEW_CLASS/STATUS_BAR_CLASS) 武装 squeezeSnapOnUnlock+唤醒帧循环, 但该 hook 在此 HyperOS 构建上锁解时不 toggle; 帧循环 settled 停转后锁屏期间无几何运行, snap 从未武装, 解锁无人唤醒, 时钟偏移停在锁屏期状态与容器图标重叠, 直到无关事件 (分钟跳变/岛 bundle) 才 schedule。1.5.42/43 的冻结/adoption 逻辑本身没机会执行。
+- 修法 (仅 ThreeIslandCenter+版本号96): bar 捕获时注册 BroadcastReceiver (SCREEN_OFF/SCREEN_ON/USER_PRESENT, mainHandler, runCatching, 只注册一次)。SCREEN_OFF 武装 snap+自有容器 GONE; SCREEN_ON 武装, 未锁直接 adoption, 已锁走 gate 隐藏; USER_PRESENT 强制刷 keyguard 缓存+gate 预落位 (时钟先落边距再容器 VISIBLE)+dirty+schedule。gate 预落位条件放宽到 snap 武装即可 (不再要求 gate 曾隐藏)。snap 武装期间 held 宽度只增不减 (瞬态测量收缩不擦除)。诊断日志: receiver registered / screen-off / user-present / gate pre-land / adoption 五类 unlock diag 行带 squeeze/held/base/applied/clockTx/containerVis, 下次日志可对号。其他隐私图标/模式抑制/返回触控150dp/右簇/三岛/边距/箭头大小时长上下位置/入场交接退出动画未动, 无新 hook/轮询/层级增删, 接收器事件驱动零常驻唤醒。
+- 构建 Gradle assembleRelease offline 成功4m03s, aapt2 1.5.44/96, 证书 298487d9 与1.5.43逐字一致, zipalign通过, arsc stored, scope仅systemui, dex含 unlock diag。APK 2,826,077字节 SHA256 b53817de... 快照 snapshots/HyperTlovez-1.5.44-source-2026-12-29.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 静音开锁屏解锁首帧不重叠、多次锁解、勿扰/定位同测、无图标解锁不变、锁屏不露主栏、返回/箭头/流畅对照1.5.43; 若仍重叠抓日志看 unlock diag 五类行是否齐全。
+
+### 1.5.45 解锁后时钟守卫 (2026-12-29, 未发布, 待真机)
+- 真机反馈 1.5.44: 静音仍压时钟, 用户不满意。日志 LSPosed_20261229_170412 对号: 四轮解锁 unlock diag 五类行齐全, 每轮 gate pre-land squeeze=-55 applied=-25 clockTx=-25 containerTx=-25, user-present held=55 base=30, adoption 正常 -- 预落位数值是对的, 唤醒/冻结/adoption 都执行了, 却仍重叠约30px(=base)。
+- 根因推断: 预落位之后锁屏退出/状态栏揭示动画再写 clock translationX 把时钟推右, applyClockOffset 把外部位移采纳为新 baseline 水泥化, applied 账面仍 -25, settled 停帧, 重叠持续到无关事件重写。1.5.42-44 修的都是落位时机, 没防落位后外部重写。
+- 修法 (仅 ThreeIslandCenter+版本号97): USER_PRESENT/screen-on-unlocked 武装 1.5s 解锁守卫; 守卫期内 applyClockOffset 冻结 clockBaseline 不采纳外部位移, 强制 baseline+offset; 帧循环守卫期内保持运行每帧重申 (有界, 过期零唤醒); adoption 诊断补 clockTx/containerTx, 守卫结束打 guard end 行对号。其他隐私图标/模式抑制/返回触控150dp/右簇/三岛/边距/箭头大小时长上下位置/入场交接退出动画未动, 无新 hook/轮询/层级增删。
+- 构建 Gradle assembleRelease offline 成功5m45s, aapt2 1.5.45/97, 证书 298487d9 与1.5.44逐字一致, zipalign通过, arsc stored, scope仅systemui, dex含 guard end/IXposedService。APK 2,826,765字节 SHA256 fca61079... 快照 snapshots/HyperTlovez-1.5.45-source-2026-12-29.tar.gz (无keystore/密码), 改前快照 pre。未发布, 待真机: 静音开锁屏解锁首帧不重叠且守卫期不回弹、多次锁解、勿扰/定位同测、无图标解锁不变、锁屏不露主栏、返回/箭头/流畅对照1.5.44; 若仍重叠看 guard end clockTx 是否=-25。

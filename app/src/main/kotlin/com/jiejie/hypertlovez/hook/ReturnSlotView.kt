@@ -276,12 +276,15 @@ class ReturnSlotView(context: Context) : FrameLayout(context) {
         // cancelled by negative end margin), so the clock never
         // moves; ThreeIslandCenter clearance reads visualWidthPx.
         const val FULL_MAX_WIDTH_DP = 132f
-        // 1.2.0: touch-target width 84dp; 1.4.3: widened to 120dp
+        // 1.2.0: touch-target width 84dp; 1.4.3: widened to 120dp;
+        // 1.5.41: widened to 150dp on user request (slot layout
+        // net-zero via negative end margin, visual entry and
+        // clock position unchanged; island window stays above)
         // after feedback that the entry was still hard to tap
         // (visual entry stays <=56dp, full-name up to 132dp and the
         // slot follows the wider of the two). Height is the full
         // status-bar height; clock glyphs are guard-protected.
-        const val TOUCH_WIDTH_DP = 120f
+        const val TOUCH_WIDTH_DP = 150f
         // Only used if measuring the slot throws: still a usable
         // full-height-ish target instead of a 0-height dead slot.
         const val TOUCH_FALLBACK_HEIGHT_DP = 48f
